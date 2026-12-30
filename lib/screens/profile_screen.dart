@@ -1,0 +1,389 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:flutter/material.dart';
+import 'admin_screen.dart';
+import 'login_screen.dart';
+import 'wallet_screen.dart';
+
+class ProfilePage extends StatefulWidget {
+  const ProfilePage({super.key});
+
+  @override
+  State<ProfilePage> createState() => _ProfilePageState();
+}
+
+class _ProfilePageState extends State<ProfilePage> {
+  bool saving = false;
+  bool uploadingAvatar = false;
+
+  String roleName(String role) {
+    const names = {
+      'owner': 'مؤسس LAVORA',
+      'superAdmin': 'سوبر أدمن',
+      'deputyAdmin': 'نائب المدير العام',
+      'admin': 'Admin',
+      'bd': 'فريق BD',
+      'customerService': 'خدمة العملاء',
+      'manager': 'مدير مساعد',
+      'user': 'مستخدم',
+    };
+    return names[role] ?? 'مستخدم';
+  }
+
+  Future<void> pickAvatar() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || uploadingAvatar) return;
+
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+        maxWidth: 1200,
+      );
+      if (image == null) return;
+
+      final bytes = await image.readAsBytes();
+      if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        throw StateError('حجم الصورة يجب ألا يتجاوز 5 ميغابايت.');
+      }
+
+      final extension = image.name.toLowerCase().split('.').last;
+      final contentType = switch (extension) {
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        _ => 'image/jpeg',
+      };
+      setState(() => uploadingAvatar = true);
+      final reference = FirebaseStorage.instance
+          .ref()
+          .child('users/${user.uid}/avatar/profile.${contentType == 'image/png' ? 'png' : contentType == 'image/webp' ? 'webp' : 'jpg'}');
+      await reference.putData(
+        bytes,
+        SettableMetadata(contentType: contentType),
+      );
+      final photoUrl = await reference.getDownloadURL();
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .update({'photoUrl': photoUrl});
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تحديث الصورة الشخصية.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذر رفع الصورة: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => uploadingAvatar = false);
+    }
+  }
+
+  Future<void> pickPopularImage() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || uploadingAvatar) return;
+    try {
+      final image = await ImagePicker().pickImage(
+        source: ImageSource.gallery, imageQuality: 85, maxWidth: 900,
+      );
+      if (image == null) return;
+      final bytes = await image.readAsBytes();
+      if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        throw StateError('حجم الصورة يجب ألا يتجاوز 5 ميغابايت.');
+      }
+      final ext = image.name.toLowerCase().split('.').last;
+      final type = ext == 'png' ? 'image/png' : ext == 'webp' ? 'image/webp' : 'image/jpeg';
+      setState(() => uploadingAvatar = true);
+      final ref = FirebaseStorage.instance.ref()
+          .child('users/${user.uid}/popular/popular.${type == 'image/png' ? 'png' : type == 'image/webp' ? 'webp' : 'jpg'}');
+      await ref.putData(bytes, SettableMetadata(contentType: type));
+      final url = await ref.getDownloadURL();
+      await FirebaseFirestore.instance.collection('users').doc(user.uid)
+          .update({'popularImageUrl': url});
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم تحديث صورة الشائعة.')));
+    } catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('تعذر تحديث صورة الشائعة: $error')));
+    } finally {
+      if (mounted) setState(() => uploadingAvatar = false);
+    }
+  }
+
+  Future<void> editProfile(Map<String, dynamic> data) async {
+    final name = TextEditingController(text: (data['displayName'] ?? '').toString());
+    final bio = TextEditingController(text: (data['bio'] ?? '').toString());
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('تعديل الملف الشخصي'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: name, maxLength: 40,
+              decoration: const InputDecoration(labelText: 'الاسم الظاهر')),
+            const SizedBox(height: 10),
+            TextField(controller: bio, maxLength: 160, maxLines: 3,
+              decoration: const InputDecoration(labelText: 'نبذة عنك')),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, {
+            'displayName': name.text.trim(),
+            'bio': bio.text.trim(),
+          }), child: const Text('حفظ')),
+        ],
+      ),
+    );
+    name.dispose();
+    bio.dispose();
+    if (result == null) return;
+    if (result['displayName']!.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اكتب اسماً ظاهراً أولاً.')));
+      return;
+    }
+    setState(() => saving = true);
+    try {
+      final uid = FirebaseAuth.instance.currentUser!.uid;
+      await FirebaseFirestore.instance.collection('users').doc(uid).update(result);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تم تحديث الملف الشخصي.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('تعذر حفظ التعديلات. حاول مرة أخرى.')));
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> signOut() async {
+    await FirebaseAuth.instance.signOut();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen(firebaseReady: true)),
+      (route) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      return const Scaffold(body: Center(child: Text('يرجى تسجيل الدخول أولاً.')));
+    }
+    final profile = FirebaseFirestore.instance.collection('users').doc(user.uid);
+    return Scaffold(
+      appBar: AppBar(title: const Text('ملفي الشخصي - LAVORA')),
+      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+        stream: profile.snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return const Center(child: Text('تعذر تحميل الملف الشخصي.'));
+          }
+          if (!snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final data = snapshot.data!.data();
+          if (data == null) {
+            return const Center(child: Text('لم يتم إنشاء ملف لهذا الحساب بعد.'));
+          }
+          final displayName = (data['displayName'] ?? user.displayName ?? user.email?.split('@').first ?? 'عضو لافورا').toString();
+          final username = (data['username'] ?? '@${user.uid.substring(0, user.uid.length > 8 ? 8 : user.uid.length)}').toString();
+          final publicUid = (data['publicId'] ?? data['lavoraId'] ?? 'LAVORA-10000').toString();
+          final followers = (data['followersCount'] ?? 0).toString();
+          final fans = (data['fansCount'] ?? 0).toString();
+          final charisma = (data['charisma'] ?? 0).toString();
+          final photoUrl = (data['photoUrl'] ?? '').toString();
+          final popularImageUrl = (data['popularImageUrl'] ?? '').toString();
+          final role = (data['role'] ?? 'user').toString();
+          final badges = Map<String, dynamic>.from(data['badges'] as Map? ?? {});
+          final inviteCode = (data['inviteCode'] ?? 'غير متوفر').toString();
+          final invitedCount = (data['invitedCount'] ?? 0).toString();
+          final contact = (data['email'] ?? data['phoneNumber'] ?? user.email ?? 'غير متوفر').toString();
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              const SizedBox(height: 12),
+              Center(
+                child: InkWell(
+                  onTap: uploadingAvatar ? null : pickAvatar,
+                  customBorder: const CircleBorder(),
+                  child: Stack(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(shape: BoxShape.circle,
+                          border: Border.all(color: const Color(0xFFE7BD62), width: 3)),
+                        child: CircleAvatar(
+                        radius: 48,
+                        backgroundColor: const Color(0xFF392616),
+                        backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
+                        child: photoUrl.isEmpty
+                            ? const Icon(Icons.person, size: 52, color: Colors.white)
+                            : null,
+                      )),
+                      Positioned(
+                        bottom: 0,
+                        right: 0,
+                        child: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: const Color(0xFFE7BD62),
+                          child: uploadingAvatar
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                )
+                              : const Icon(Icons.camera_alt, size: 17, color: Color(0xFF321720)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                InkWell(
+                  onTap: pickPopularImage,
+                  borderRadius: BorderRadius.circular(24),
+                  child: CircleAvatar(
+                    radius: 15,
+                    backgroundColor: const Color(0xFFE7BD62),
+                    backgroundImage: popularImageUrl.isNotEmpty ? NetworkImage(popularImageUrl) : null,
+                    child: popularImageUrl.isEmpty
+                        ? const Icon(Icons.auto_awesome, size: 17, color: Color(0xFF321720))
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Flexible(child: Text(displayName,
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Color(0xFFFFE8B5)))),
+                IconButton(
+                  tooltip: 'تغيير صورة الشائعة',
+                  onPressed: uploadingAvatar ? null : pickPopularImage,
+                  icon: const Icon(Icons.edit, size: 17, color: Color(0xFFE7BD62)),
+                ),
+              ]),
+              const SizedBox(height: 4),
+              Center(child: Text(username, style: const TextStyle(color: Color(0xFFD9C5A4)))),
+              const SizedBox(height: 5),
+              Center(child: Text('UID: $publicUid', style: const TextStyle(fontSize: 12, color: Color(0xFFE7BD62)))),
+              const SizedBox(height: 5),
+              Center(child: Text(roleName(role),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFFE7BD62)))),
+              const SizedBox(height: 12),
+              Wrap(alignment: WrapAlignment.center, spacing: 9, runSpacing: 8, children: [
+                if (role != 'user')
+                  Chip(avatar: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 17),
+                    backgroundColor: const Color(0xFF9D2635),
+                    label: Text(roleName(role), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                if (badges['vip'] == true)
+                  const Chip(avatar: Icon(Icons.workspace_premium, color: Colors.white, size: 17),
+                    backgroundColor: Color(0xFF23834A), label: Text('VIP', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                if (badges['customerService'] == true)
+                  const Chip(avatar: Icon(Icons.support_agent, color: Colors.white, size: 17),
+                    backgroundColor: Color(0xFF315C9B), label: Text('خدمة العملاء', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                if (badges['featuredHost'] == true)
+                  const Chip(avatar: Icon(Icons.mic, color: Colors.white, size: 17),
+                    backgroundColor: Color(0xFF6B3B8E), label: Text('مضيف مميز', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+                if (badges['celebrity'] == true)
+                  const Chip(avatar: Icon(Icons.star, color: Colors.white, size: 17),
+                    backgroundColor: Color(0xFF9A6A16), label: Text('شخصية مشهورة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
+              ]),
+              const SizedBox(height: 14),
+              Card(child: Padding(padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Row(children: [
+                  Expanded(child: _ProfileStat(label: 'المتابعة', value: followers)),
+                  Expanded(child: _ProfileStat(label: 'المعجبون', value: fans)),
+                  Expanded(child: _ProfileStat(label: 'الكاريزما', value: charisma)),
+                ]))),
+              const SizedBox(height: 8),
+              FilledButton.icon(onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const WalletPage())),
+                icon: const Icon(Icons.account_balance_wallet_outlined), label: const Text('المحفظة')),
+              if (role == 'owner' || role == 'superAdmin' || role == 'admin') ...[
+                const SizedBox(height: 10),
+                Card(
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      backgroundColor: Color(0xFF3B2B12),
+                      child: Icon(Icons.admin_panel_settings, color: Color(0xFFE7BD62)),
+                    ),
+                    title: const Text('لوحة الإدارة والصلاحيات',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    subtitle: const Text('إدارة الرتب وشارات فريق العمل'),
+                    trailing: const Icon(Icons.chevron_left, color: Color(0xFFE7BD62)),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const AdminPage()),
+                    ),
+                  ),
+                ),
+              ],
+              if (role == 'customerService' || badges['customerService'] == true)
+                const Center(child: Chip(label: Text('خدمة العملاء'))),
+              const SizedBox(height: 18),
+              Card(child: ListTile(
+                leading: const Icon(Icons.alternate_email),
+                title: const Text('وسيلة التواصل'),
+                subtitle: Text(contact),
+              )),
+              Card(child: ListTile(
+                leading: const Icon(Icons.info_outline),
+                title: const Text('نبذة'),
+                subtitle: Text((data['bio'] ?? 'أضف نبذة قصيرة عنك').toString()),
+              )),
+              Card(child: ListTile(
+                leading: const Icon(Icons.card_giftcard),
+                title: const Text('رمز الدعوة'),
+                subtitle: SelectableText(inviteCode),
+              )),
+              Card(child: ListTile(
+                leading: const Icon(Icons.group_outlined),
+                title: const Text('الأصدقاء المدعوون'),
+                trailing: Text(invitedCount),
+              )),
+              const SizedBox(height: 12),
+              FilledButton.icon(
+                onPressed: saving ? null : () => editProfile(data),
+                icon: const Icon(Icons.edit_outlined),
+                label: Text(saving ? 'جارٍ الحفظ...' : 'تعديل الملف الشخصي'),
+              ),
+              const SizedBox(height: 8),
+              const SizedBox(height: 24),
+              OutlinedButton.icon(
+                onPressed: signOut,
+                icon: const Icon(Icons.logout),
+                label: const Text('تسجيل الخروج'),
+              ),
+              const SizedBox(height: 36),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+class _ProfileStat extends StatelessWidget {
+  const _ProfileStat({required this.label, required this.value});
+  final String label;
+  final String value;
+  @override
+  Widget build(BuildContext context) => Column(children: [
+    Text(value, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: Color(0xFFE7BD62))),
+    const SizedBox(height: 4),
+    Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFFD9C5A4))),
+  ]);
+}
