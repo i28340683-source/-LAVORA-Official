@@ -1,0 +1,261 @@
+name: تشغيل مكتبات لافورا
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: تنزيل المشروع
+        uses: actions/checkout@v4
+
+      - name: تجهيز Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: حفظ إعداد Firebase قبل إنشاء ملفات Android
+        run: |
+          test -f android/app/google-services.json
+          cp android/app/google-services.json /tmp/lavora-google-services.json
+
+      - name: إنشاء ملفات Android الأساسية
+        run: flutter create --platforms=android,web --org com.lavora --project-name lavora .
+
+      - name: ربط إعداد Firebase مع Android
+        run: |
+          test -f /tmp/lavora-google-services.json
+          mkdir -p android/app
+          cp /tmp/lavora-google-services.json android/app/google-services.json
+          python3 - <<'PY'
+          from pathlib import Path
+
+          settings = next((p for p in [Path("android/settings.gradle.kts"), Path("android/settings.gradle")] if p.exists()), None)
+          app = next((p for p in [Path("android/app/build.gradle.kts"), Path("android/app/build.gradle")] if p.exists()), None)
+          if settings is None or app is None:
+              raise SystemExit("Flutter Android Gradle files were not generated")
+          settings_text = settings.read_text()
+          if "com.google.gms.google-services" not in settings_text:
+              marker = "plugins {"
+              if marker not in settings_text:
+                  raise SystemExit("Gradle settings plugins block not found")
+              declaration = ('    id("com.google.gms.google-services") version "4.4.2" apply false\n'
+                             if settings.suffix == ".kts" else
+                             "    id 'com.google.gms.google-services' version '4.4.2' apply false\n")
+              settings_text = settings_text.replace(marker, marker + "\n" + declaration, 1)
+              settings.write_text(settings_text)
+          app_text = app.read_text()
+          if "com.google.gms.google-services" not in app_text:
+              marker = "plugins {"
+              if marker not in app_text:
+                  raise SystemExit("App Gradle plugins block not found")
+              declaration = ('    id("com.google.gms.google-services")\n'
+                             if app.suffix == ".kts" else
+                             "    id 'com.google.gms.google-services'\n")
+              app_text = app_text.replace(marker, marker + "\n" + declaration, 1)
+
+          # Keep Android build settings compatible with the app's Firebase/LiveKit packages.
+          if app.suffix == ".kts":
+              app_text = app_text.replace("minSdk = flutter.minSdkVersion", "minSdk = 23")
+              app_text = app_text.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 34")
+              if "multiDexEnabled = true" not in app_text:
+                  app_text = app_text.replace("defaultConfig {", "defaultConfig {\n        multiDexEnabled = true", 1)
+          else:
+              app_text = app_text.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 23")
+              app_text = app_text.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 34")
+              if "multiDexEnabled true" not in app_text:
+                  app_text = app_text.replace("defaultConfig {", "defaultConfig {\n        multiDexEnabled true", 1)
+          # Configure release signing from the private key.properties created by CI.
+          if app.suffix == ".kts":
+              if "import java.util.Properties" not in app_text:
+                  app_text = "import java.util.Properties\n" + app_text
+              props = '''val keystoreProperties = Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(keystorePropertiesFile.inputStream())
+          }
+          '''
+              if "val keystoreProperties = Properties()" not in app_text:
+                  app_text = app_text.replace("android {", props + "\nandroid {", 1)
+              signing = '''    signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["keyPassword"] as String
+                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["storePassword"] as String
+                  }
+              }
+          '''
+              if "create(\"release\")" not in app_text:
+                  app_text = app_text.replace("    buildTypes {", signing + "\n    buildTypes {", 1)
+              app_text = app_text.replace('signingConfig = signingConfigs.getByName("debug")', 'signingConfig = signingConfigs.getByName("release")')
+              if 'signingConfig = signingConfigs.getByName("release")' not in app_text:
+                  app_text = app_text.replace("release {", 'release {\n            signingConfig = signingConfigs.getByName("release")', 1)
+          else:
+              if "keystoreProperties = new Properties()" not in app_text:
+                  props = '''def keystoreProperties = new Properties()
+          def keystorePropertiesFile = rootProject.file('key.properties')
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+          }
+          '''
+                  app_text = app_text.replace("android {", props + "\nandroid {", 1)
+              signing = '''    signingConfigs {
+                  release {
+                      keyAlias keystoreProperties['keyAlias']
+                      keyPassword keystoreProperties['keyPassword']
+                      storeFile file(keystoreProperties['storeFile'])
+                      storePassword keystoreProperties['storePassword']
+                  }
+              }
+          '''
+              if "signingConfigs {" not in app_text:
+                  app_text = app_text.replace("    buildTypes {", signing + "\n    buildTypes {", 1)
+              app_text = app_text.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+              if "signingConfig signingConfigs.release" not in app_text:
+                  app_text = app_text.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+          app.write_text(app_text)
+
+          # Add required network, microphone, audio, Bluetooth and notification permissions.
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if not manifest.exists():
+              raise SystemExit("AndroidManifest.xml was not generated")
+          manifest_text = manifest.read_text()
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.BLUETOOTH",
+              "android.permission.BLUETOOTH_CONNECT",
+              "android.permission.WAKE_LOCK",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+          missing = [p for p in permissions if f'android:name="{p}"' not in manifest_text]
+          if missing:
+              lines = "".join(f'    <uses-permission android:name="{p}" />\n' for p in missing)
+              manifest_text = manifest_text.replace("<manifest", "<manifest", 1)
+              close = manifest_text.find(">", manifest_text.find("<manifest"))
+              manifest_text = manifest_text[:close + 1] + "\n" + lines + manifest_text[close + 1:]
+              manifest.write_text(manifest_text)
+          PY
+
+      - name: تجهيز مفتاح توقيع Android بشكل آمن
+        env:
+          LAVORA_KEYSTORE_BASE64: ${{ secrets.LAVORA_KEYSTORE_BASE64 }}
+          LAVORA_KEYSTORE_PASSWORD: ${{ secrets.LAVORA_KEYSTORE_PASSWORD }}
+          LAVORA_KEY_ALIAS: ${{ secrets.LAVORA_KEY_ALIAS }}
+          LAVORA_KEY_PASSWORD: ${{ secrets.LAVORA_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$LAVORA_KEYSTORE_BASE64" ] && [ -n "$LAVORA_KEYSTORE_PASSWORD" ] && [ -n "$LAVORA_KEY_ALIAS" ] && [ -n "$LAVORA_KEY_PASSWORD" ]; then
+            echo "Using the permanent LAVORA release keystore."
+            printf '%s' "$LAVORA_KEYSTORE_BASE64" | base64 --decode > android/app/keystore.jks
+            STORE_PASSWORD="$LAVORA_KEYSTORE_PASSWORD"
+            KEY_PASSWORD="$LAVORA_KEY_PASSWORD"
+            KEY_ALIAS="$LAVORA_KEY_ALIAS"
+          else
+            echo "No permanent keystore configured; creating a temporary test-only signing key."
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -noprompt -keystore "$HOME/.android/lavora-test.jks" -storepass android -keypass android -alias lavora-test -keyalg RSA -keysize 2048 -validity 30 -dname "CN=LAVORA Test, OU=Development, O=LAVORA, L=Beirut, S=Lebanon, C=LB"
+            STORE_PASSWORD=android
+            KEY_PASSWORD=android
+            KEY_ALIAS=lavora-test
+            cp "$HOME/.android/lavora-test.jks" android/app/keystore.jks
+          fi
+          cat > android/key.properties <<EOF
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=keystore.jks
+          EOF
+
+      - name: إزالة اختبار Flutter الافتراضي غير المطابق للتطبيق
+        run: rm -f test/widget_test.dart
+
+      - name: تثبيت مكتبات Flutter
+        run: flutter pub get
+
+      - name: تجهيز Node.js لخدمات Firebase
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: فحص وبناء خدمات الخادم
+        run: |
+          cd functions
+          npm install
+          npm run build
+
+      - name: فحص المشروع
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: بناء تطبيق Android
+        run: flutter build apk --release
+
+      - name: رفع ملف تطبيق Android
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+      - name: بناء حزمة Google Play الموقعة
+        run: flutter build appbundle --release
+
+      - name: رفع حزمة Google Play
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+
+      - name: إنشاء أيقونات Chrome المطلوبة للتثبيت
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin
+          rsvg-convert -w 192 -h 192 web/icons/lavora.svg > web/icons/lavora-192.png
+          rsvg-convert -w 512 -h 512 web/icons/lavora.svg > web/icons/lavora-512.png
+          test -s web/icons/lavora-192.png
+          test -s web/icons/lavora-512.png
+
+      - name: بناء نسخة الويب للتثبيت من Chrome
+        run: flutter build web --release --base-href /LAVORA/
+
+      - name: التحقق من ملفات تشغيل Flutter Web
+        run: |
+          test -s build/web/index.html
+          test -s build/web/flutter_bootstrap.js
+          test -s build/web/main.dart.js
+
+      - name: رفع نسخة الويب
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavora-web
+          path: build/web/
+
+      - name: تجهيز ملفات GitHub Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: lavora-github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: نشر LAVORA على GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
