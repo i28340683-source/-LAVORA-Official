@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "704382458111",
+    "project_id": "lavora-2b4b8",
+    "storage_bucket": "lavora-2b4b8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:704382458111:android:7a38197b31a35fdbec14ca",
+        "android_client_info": {
+          "package_name": "com.lavora.lavora"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "704382458111-mdu7412e07oiabpe2tocceotsb7hth0l.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCslSJbZWaiBDDuvt6RmhqWVTXgY_M46jE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "704382458111-mdu7412e07oiabpe2tocceotsb7hth0l.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
