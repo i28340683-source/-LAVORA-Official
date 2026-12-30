@@ -1,0 +1,868 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:livekit_client/livekit_client.dart' hide ConnectionState;
+import 'package:uuid/uuid.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+class RoomsPage extends StatefulWidget {
+  const RoomsPage({super.key});
+  @override
+  State<RoomsPage> createState() => _RoomsPageState();
+}
+
+class _RoomsPageState extends State<RoomsPage> {
+  bool creating = false;
+  String selectedTab = 'rooms';
+  String searchText = '';
+  final FocusNode searchFocus = FocusNode();
+  Set<String> followingHostUids = {};
+
+  @override
+  void initState() { super.initState(); _loadFollowing(); }
+
+  @override
+  void dispose() { searchFocus.dispose(); super.dispose(); }
+
+  Future<void> _loadFollowing() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    try {
+      final snapshot = await FirebaseFirestore.instance.collection('users').doc(uid).get();
+      final data = snapshot.data() ?? {};
+      final raw = data['followingUids'] ?? data['followingIds'] ?? data['following'];
+      if (!mounted || raw is! List) return;
+      setState(() => followingHostUids = raw.map((value) => value.toString()).toSet());
+    } catch (_) {}
+  }
+  void message(String value) {
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value)));
+  }
+
+  Future<void> toggleFollowHost(String hostUid) async {
+    final currentUid = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUid == null) { message('سجّل الدخول لمتابعة المضيفين.'); return; }
+    if (currentUid == hostUid) { message('لا يمكنك متابعة حسابك.'); return; }
+    try {
+      final result = await FirebaseFunctions.instance.httpsCallable('toggleFollowUser')
+          .call({'targetUid': hostUid});
+      final data = Map<String, dynamic>.from(result.data as Map);
+      if (!mounted) return;
+      setState(() {
+        if (data['following'] == true) {
+          followingHostUids.add(hostUid);
+        } else {
+          followingHostUids.remove(hostUid);
+        }
+      });
+      message(data['following'] == true ? 'أصبحت تتابع المضيف.' : 'تم إلغاء المتابعة.');
+    } on FirebaseFunctionsException catch (e) {
+      message(e.message ?? 'تعذرت متابعة المضيف.');
+    } catch (_) {
+      message('تعذر الاتصال بالخادم.');
+    }
+  }
+
+  Future<void> createRoom() async {
+    final controller = TextEditingController();
+    var micCapacity = 12;
+    XFile? backgroundImage;
+    final settings = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('إنشاء غرفة صوتية'),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            TextField(controller: controller, autofocus: true, maxLength: 60,
+              decoration: const InputDecoration(labelText: 'اسم الغرفة')),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<int>(
+              value: micCapacity,
+              decoration: const InputDecoration(labelText: 'عدد مقاعد الميكروفون'),
+              items: List<int>.generate(60, (index) => index + 1)
+                  .map((value) => DropdownMenuItem(value: value, child: Text('$value مقعد')))
+                  .toList(),
+              onChanged: (value) {
+                if (value != null) setDialogState(() => micCapacity = value);
+              },
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final picked = await ImagePicker().pickImage(
+                  source: ImageSource.gallery, imageQuality: 85, maxWidth: 1600,
+                );
+                if (picked != null) setDialogState(() => backgroundImage = picked);
+              },
+              icon: const Icon(Icons.wallpaper),
+              label: Text(backgroundImage == null ? 'اختيار خلفية من المعرض' : 'تم اختيار الخلفية'),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, {
+              'title': controller.text.trim(), 'micCapacity': micCapacity,
+            }), child: const Text('إنشاء')),
+          ],
+        ),
+      ),
+    );
+    controller.dispose();
+    if (settings == null) return;
+    final title = (settings['title'] ?? '').toString();
+    if (title.length < 2) return;
+    setState(() => creating = true);
+    try {
+      String? backgroundUrl;
+      if (backgroundImage != null) {
+        final bytes = await backgroundImage!.readAsBytes();
+        if (bytes.isEmpty || bytes.length > 8 * 1024 * 1024) {
+          throw StateError('حجم خلفية الغرفة يجب ألا يتجاوز 8 ميغابايت.');
+        }
+        final extension = backgroundImage!.name.toLowerCase().split('.').last;
+        final contentType = extension == 'png' ? 'image/png' : extension == 'webp' ? 'image/webp' : 'image/jpeg';
+        final storageRef = FirebaseStorage.instance.ref()
+            .child('room-backgrounds/${FirebaseAuth.instance.currentUser!.uid}/${const Uuid().v4()}');
+        await storageRef.putData(bytes, SettableMetadata(contentType: contentType));
+        backgroundUrl = await storageRef.getDownloadURL();
+      }
+      final result = await FirebaseFunctions.instance.httpsCallable('createRoom')
+          .call(<String, dynamic>{
+            'title': title.trim(),
+            'micCapacity': settings['micCapacity'],
+            if (backgroundUrl != null) 'imageUrl': backgroundUrl,
+          });
+      final data = Map<String, dynamic>.from(result.data as Map);
+      if (data['roomId'] is! String) throw StateError('Missing room ID');
+      final hostUid = FirebaseAuth.instance.currentUser?.uid;
+      if (hostUid != null) {
+        await joinRoom(data['roomId'] as String, title.trim(), hostUid, imageUrl: backgroundUrl ?? '');
+      } else {
+        message('تم إنشاء الغرفة. سجّل الدخول للدخول إليها.');
+      }
+    } on FirebaseFunctionsException catch (e) {
+      message(e.message ?? 'تعذر إنشاء الغرفة.');
+    } catch (_) {
+      message('تعذر إنشاء الغرفة. تحقق من اتصال الخادم.');
+    } finally {
+      if (mounted) setState(() => creating = false);
+    }
+  }
+
+  Future<void> joinRoom(String roomId, String title, String hostUid, {String imageUrl = ''}) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) { message('سجّل الدخول أولاً.'); return; }
+    Room? liveRoom;
+    try {
+      final result = await FirebaseFunctions.instance.httpsCallable('createRoomToken')
+          .call(<String, dynamic>{'roomId': roomId});
+      final data = Map<String, dynamic>.from(result.data as Map);
+      final serverUrl = data['serverUrl'] as String?;
+      final token = data['token'] as String?;
+      final canPublish = data['canPublish'] == true;
+      if (serverUrl == null || token == null) throw StateError('Missing LiveKit credentials');
+      liveRoom = Room();
+      await liveRoom.connect(serverUrl, token);
+      if (!mounted) { await liveRoom.disconnect(); return; }
+      await Navigator.push(context, MaterialPageRoute(builder: (_) => _LiveRoomPage(
+        room: liveRoom!, roomId: roomId, title: title, isHost: hostUid == user.uid,
+        canPublish: canPublish, imageUrl: imageUrl,
+        onClose: hostUid == user.uid ? () => closeRoom(roomId) : null,
+      )));
+    } on FirebaseFunctionsException catch (e) {
+      if (liveRoom != null) await liveRoom.disconnect();
+      message(e.message ?? 'تعذر دخول الغرفة.');
+    } catch (_) {
+      if (liveRoom != null) await liveRoom.disconnect();
+      message('تعذر الاتصال الصوتي. تحقق من إعداد LiveKit والإنترنت.');
+    }
+  }
+
+  Future<void> closeRoom(String roomId) async {
+    try {
+      await FirebaseFunctions.instance.httpsCallable('closeRoom')
+          .call(<String, dynamic>{'roomId': roomId});
+      message('تم إغلاق الغرفة.');
+    } on FirebaseFunctionsException catch (e) {
+      message(e.message ?? 'تعذر إغلاق الغرفة.');
+    }
+  }
+
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> _filteredRooms(
+      List<QueryDocumentSnapshot<Map<String, dynamic>>> rooms) {
+    final query = searchText;
+    return rooms.where((doc) {
+      final data = doc.data();
+      final hostUid = (data['hostUid'] ?? '').toString();
+      final popular = data['isPopular'] == true || data['popular'] == true;
+      if (selectedTab == 'following' && !followingHostUids.contains(hostUid)) return false;
+      if (selectedTab == 'popular' && !popular) return false;
+      if (query.isEmpty) return true;
+      final title = (data['title'] ?? '').toString().toLowerCase();
+      final host = (data['hostName'] ?? '').toString().toLowerCase();
+      return title.contains(query) || host.contains(query);
+    }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('LAVORA • لافورا', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1)),
+      centerTitle: true,
+      actions: [
+        IconButton(tooltip: 'بحث', onPressed: () => searchFocus.requestFocus(),
+          icon: const Icon(Icons.search)),
+      ],
+    ),
+    floatingActionButton: FloatingActionButton.extended(
+      backgroundColor: const Color(0xFFE7BD62),
+      foregroundColor: const Color(0xFF082C28),
+      onPressed: creating ? null : createRoom,
+      icon: const Icon(Icons.add),
+      label: Text(creating ? 'يرجى الانتظار' : 'إنشاء غرفة'),
+    ),
+    body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: FirebaseFirestore.instance.collection('rooms')
+          .where('status', isEqualTo: 'open')
+          .limit(20)
+          .snapshots(),
+      builder: (context, snapshot) {
+        final rooms = snapshot.data?.docs ?? [];
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 108),
+          children: [
+            Row(children: [
+              _RoomTab(label: 'متابعة', selected: selectedTab == 'following',
+                onTap: () => setState(() => selectedTab = 'following')),
+              const SizedBox(width: 8),
+              _RoomTab(label: 'غرف', selected: selectedTab == 'rooms',
+                onTap: () => setState(() => selectedTab = 'rooms')),
+              const SizedBox(width: 8),
+              _RoomTab(label: 'شائعة', selected: selectedTab == 'popular',
+                onTap: () => setState(() => selectedTab = 'popular')),
+            ]),
+            const SizedBox(height: 8),
+            TextField(
+              focusNode: searchFocus,
+              onChanged: (value) => setState(() => searchText = value.trim().toLowerCase()),
+              decoration: InputDecoration(
+                hintText: 'ابحث عن غرفة أو مضيف', prefixIcon: const Icon(Icons.search),
+                filled: true,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+                contentPadding: const EdgeInsets.symmetric(vertical: 0),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: const Color(0xFFFFD987), width: 1.2),
+                gradient: const LinearGradient(
+                  begin: Alignment.topRight, end: Alignment.bottomLeft,
+                  colors: [Color(0xFF9A6A23), Color(0xFF3B155C), Color(0xFF061D1B)],
+                ),
+              ),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Row(children: [
+                  Icon(Icons.stars_rounded, color: Color(0xFFFFE7A8), size: 26),
+                  SizedBox(width: 8),
+                  Text('LAVORA • WEEKLY STAR', style: TextStyle(color: Color(0xFFFFE7A8),
+                    fontWeight: FontWeight.w900, letterSpacing: 1.1, fontSize: 14)),
+                ]),
+                const SizedBox(height: 17),
+                const Text('نجوم لافورا الأسبوعية', style: TextStyle(fontSize: 23,
+                  color: Colors.white, fontWeight: FontWeight.w900)),
+                const SizedBox(height: 7),
+                const Text('فعاليات وتحديات وغرف مميزة بانتظارك',
+                  style: TextStyle(color: Color(0xFFFFEBD0), height: 1.4)),
+                const SizedBox(height: 17),
+                FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: const Color(0xFFFFD987),
+                    foregroundColor: const Color(0xFF0C3F37)),
+                  onPressed: () => message('سيتم عرض الفعاليات عند تفعيل نظامها.'),
+                  child: const Text('اكتشف الفعالية'),
+                ),
+              ]),
+            ),
+            const SizedBox(height: 16),
+            Row(children: const [
+              Expanded(child: _RoomShortcut(icon: Icons.auto_awesome, title: 'الكاريزما')),
+              SizedBox(width: 9),
+              Expanded(child: _RoomShortcut(icon: Icons.favorite, title: 'قائمة CP')),
+              SizedBox(width: 9),
+              Expanded(child: _RoomShortcut(icon: Icons.groups, title: 'عائلة')),
+            ]),
+            const SizedBox(height: 22),
+            const Text('الغرف المباشرة', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 10),
+            if (snapshot.hasError)
+              const Center(child: Padding(padding: EdgeInsets.all(24),
+                child: Text('تعذر تحميل الغرف. تحقق من اتصال Firebase وقواعد Firestore.')))
+            else if (snapshot.connectionState == ConnectionState.waiting)
+              const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator()))
+            else if (rooms.isEmpty)
+              const Card(child: Padding(padding: EdgeInsets.all(24), child: Column(children: [
+                Icon(Icons.headphones, size: 52, color: Color(0xFFE7BD62)),
+                SizedBox(height: 12),
+                Text('لا توجد غرف مباشرة الآن'),
+                SizedBox(height: 5),
+                Text('أنشئ أول غرفة صوتية وابدأ اللقاء.', textAlign: TextAlign.center),
+              ])))
+            else if (_filteredRooms(rooms).isEmpty)
+              Card(child: Padding(padding: const EdgeInsets.all(22), child: Column(children: [
+                const Icon(Icons.headphones, size: 42, color: Color(0xFFE7BD62)),
+                const SizedBox(height: 9),
+                Text(selectedTab == 'following'
+                    ? 'لا توجد غرف من الحسابات التي تتابعها'
+                    : selectedTab == 'popular' ? 'لا توجد غرف شائعة حالياً' : 'لا توجد نتائج مطابقة'),
+              ])))
+            else
+              ..._filteredRooms(rooms).map((doc) {
+                final data = doc.data();
+                final title = (data['title'] ?? 'غرفة LAVORA').toString();
+                final hostUid = (data['hostUid'] ?? '').toString();
+                final hostName = (data['hostName'] ?? 'مضيف LAVORA').toString();
+                final category = (data['category'] ?? 'عام').toString();
+                final count = data['memberCount'] ?? data['participantsCount'];
+                final imageUrl = (data['imageUrl'] ?? '').toString();
+                final hostPhotoUrl = (data['hostPhotoUrl'] ?? '').toString();
+                final isPopular = data['isPopular'] == true || data['popular'] == true;
+                return Card(
+                  clipBehavior: Clip.antiAlias,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  child: InkWell(
+                    onTap: () => joinRoom(doc.id, title, hostUid, imageUrl: imageUrl),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      SizedBox(height: 112, width: double.infinity,
+                        child: Stack(fit: StackFit.expand, children: [
+                          if (imageUrl.isNotEmpty)
+                            CachedNetworkImage(
+                              imageUrl: imageUrl,
+                              fit: BoxFit.cover,
+                              memCacheWidth: 480,
+                              maxWidthDiskCache: 640,
+                              placeholder: (_, __) => const _RoomArtwork(),
+                              errorWidget: (_, __, ___) => const _RoomArtwork(),
+                            )
+                          else
+                            const _RoomArtwork(),
+                          if (isPopular)
+                            Positioned(top: 10, left: 10,
+                              child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(color: const Color(0xFFE7BD62), borderRadius: BorderRadius.circular(18)),
+                                child: const Text('شائعة', style: TextStyle(color: Color(0xFF082C28), fontWeight: FontWeight.w900, fontSize: 11)))),
+                          Positioned(top: 10, right: 10,
+                            child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              decoration: BoxDecoration(color: const Color(0xFFE7BD62),
+                                borderRadius: BorderRadius.circular(20)),
+                              child: Text(count is num ? '$count شخص' : 'مباشر',
+                                style: const TextStyle(color: Color(0xFF082C28), fontWeight: FontWeight.bold))),
+                          ),
+                          Positioned(bottom: 10, right: 12,
+                            child: Container(padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(color: Colors.black.withOpacity(.55),
+                                borderRadius: BorderRadius.circular(16)),
+                              child: Text(category, style: const TextStyle(color: Colors.white))),
+                          ),
+                        ]),
+                      ),
+                      Padding(padding: const EdgeInsets.fromLTRB(14, 11, 14, 13),
+                        child: Row(children: [
+                          CircleAvatar(radius: 17, backgroundColor: const Color(0xFF4A237A),
+                            backgroundImage: hostPhotoUrl.isNotEmpty
+                                ? CachedNetworkImageProvider(hostPhotoUrl, maxWidth: 96, maxHeight: 96)
+                                : null,
+                            child: hostPhotoUrl.isEmpty ? const Icon(Icons.person, color: Color(0xFFE7BD62), size: 19) : null),
+                          const SizedBox(width: 9),
+                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                            const SizedBox(height: 3),
+                            Text('المضيف: $hostName', style: const TextStyle(fontSize: 12, color: Color(0xFFF1D58A))),
+                          ])),
+                          if (hostUid != FirebaseAuth.instance.currentUser?.uid)
+                            IconButton(
+                              tooltip: followingHostUids.contains(hostUid) ? 'إلغاء المتابعة' : 'متابعة المضيف',
+                              onPressed: () => toggleFollowHost(hostUid),
+                              icon: Icon(
+                                followingHostUids.contains(hostUid) ? Icons.person_remove_alt_1 : Icons.person_add_alt_1,
+                                color: const Color(0xFFE7BD62),
+                              ),
+                            ),
+                          const Icon(Icons.arrow_forward_ios, size: 15, color: Color(0xFFE7BD62)),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                );
+              }),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _RoomTab extends StatelessWidget {
+  const _RoomTab({required this.label, required this.selected, required this.onTap});
+  final String label; final bool selected; final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) => Expanded(child: InkWell(
+    borderRadius: BorderRadius.circular(18), onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      decoration: BoxDecoration(
+        color: selected ? const Color(0xFFE7BD62) : const Color(0xFF0B443B),
+        borderRadius: BorderRadius.circular(18)),
+      alignment: Alignment.center,
+      child: Text(label, style: TextStyle(
+        color: selected ? const Color(0xFF082C28) : const Color(0xFFFFEBD0),
+        fontWeight: FontWeight.w900)),
+    ),
+  ));
+}
+
+class _RoomShortcut extends StatelessWidget {
+  const _RoomShortcut({required this.icon, required this.title});
+  final IconData icon;
+  final String title;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 5),
+    decoration: BoxDecoration(color: const Color(0xFF0C5147),
+      borderRadius: BorderRadius.circular(17)),
+    child: Column(children: [
+      Icon(icon, color: const Color(0xFFF0C65B), size: 23),
+      const SizedBox(height: 6),
+      Text(title, style: const TextStyle(color: Color(0xFFFFF4DC),
+        fontSize: 11, fontWeight: FontWeight.w800)),
+    ]),
+  );
+}
+
+class _RoomArtwork extends StatelessWidget {
+  const _RoomArtwork();
+  @override
+  Widget build(BuildContext context) => Container(
+    decoration: const BoxDecoration(gradient: LinearGradient(
+      begin: Alignment.topRight, end: Alignment.bottomLeft,
+      colors: [Color(0xFF6A3A87), Color(0xFF24102F), Color(0xFF080D12)],
+    )),
+    child: const Center(child: Icon(Icons.graphic_eq, size: 46, color: Color(0xFFE7BD62))),
+  );
+}
+
+class _LiveRoomPage extends StatefulWidget {
+  const _LiveRoomPage({required this.room, required this.roomId, required this.title, required this.isHost,
+    required this.canPublish, required this.onClose, this.imageUrl = ''});
+  final Room room;
+  final String roomId;
+  final String title;
+  final bool isHost;
+  final bool canPublish;
+  final String imageUrl;
+  final Future<void> Function()? onClose;
+  @override
+  State<_LiveRoomPage> createState() => _LiveRoomPageState();
+}
+
+class _LiveRoomPageState extends State<_LiveRoomPage> {
+  bool microphoneOn = false;
+  bool leaving = false;
+  bool minimized = false;
+  int micRewardSeconds = 0;
+  bool micRewardClaimed = false;
+  Timer? micRewardHeartbeat;
+  bool micRewardSessionStarted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isHost) _refreshMicRewardStatus();
+  }
+
+  Future<void> _refreshMicRewardStatus() async {
+    try {
+      final result = await FirebaseFunctions.instance.httpsCallable('getMicRewardStatus').call();
+      final data = Map<String, dynamic>.from(result.data as Map);
+      if (!mounted) return;
+      setState(() {
+        micRewardSeconds = (data['accumulatedSeconds'] as num? ?? 0).toInt();
+        micRewardClaimed = data['rewarded'] == true;
+      });
+    } catch (_) {}
+  }
+
+  String _micTime(int seconds) {
+    final safe = seconds.clamp(0, 7200);
+    final hours = safe ~/ 3600;
+    final minutes = (safe % 3600) ~/ 60;
+    final remaining = safe % 60;
+    return hours > 0
+        ? '$hours ساعة و $minutes دقيقة'
+        : minutes > 0 ? '$minutes دقيقة' : '$remaining ثانية';
+  }
+
+  Widget _hostDailyMicTask() {
+    const target = 7200;
+    final progress = (micRewardSeconds / target).clamp(0.0, 1.0);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.task_alt, color: Colors.amber),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('مهام المضيف اليومية',
+              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16))),
+            Text(micRewardClaimed ? 'مكتملة' : '${(progress * 100).round()}%'),
+          ]),
+          const SizedBox(height: 10),
+          const Text('شغّل المايك لمدة ساعتين اليوم'),
+          const SizedBox(height: 8),
+          LinearProgressIndicator(value: progress, minHeight: 9),
+          const SizedBox(height: 8),
+          Row(children: [
+            Expanded(child: Text(micRewardClaimed
+                ? 'أنجزت المهمة اليوم!'
+                : '${_micTime(micRewardSeconds)} من ساعتين')),
+            const Text('50,000 كوينز',
+              style: TextStyle(color: Colors.amber, fontWeight: FontWeight.bold)),
+          ]),
+          if (micRewardClaimed)
+            const Padding(padding: EdgeInsets.only(top: 6),
+              child: Text('تمت إضافة مكافأتك إلى المحفظة.')),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _stopMicRewardSession() async {
+    micRewardHeartbeat?.cancel();
+    micRewardHeartbeat = null;
+    if (!micRewardSessionStarted) return;
+    micRewardSessionStarted = false;
+    try {
+      await FirebaseFunctions.instance.httpsCallable('stopMicRewardSession').call();
+    } catch (_) {}
+  }
+
+  Future<void> toggleMicrophone() async {
+    final next = !microphoneOn;
+    try {
+      if (next) {
+        final permission = await Permission.microphone.request();
+        if (!permission.isGranted) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(permission.isPermanentlyDenied
+                  ? 'إذن الميكروفون مرفوض نهائياً. فعّله من إعدادات التطبيق.'
+                  : 'اسمح لـ LAVORA باستخدام الميكروفون لتتحدث في الغرفة.')),
+            );
+          }
+          return;
+        }
+      }
+      await widget.room.localParticipant?.setMicrophoneEnabled(next);
+      if (next && widget.isHost) {
+        try {
+          await FirebaseFunctions.instance.httpsCallable('startMicRewardSession')
+              .call({'roomId': widget.roomId});
+          micRewardSessionStarted = true;
+          await _refreshMicRewardStatus();
+          micRewardHeartbeat?.cancel();
+          micRewardHeartbeat = Timer.periodic(const Duration(seconds: 60), (_) async {
+            if (!micRewardSessionStarted || !microphoneOn) return;
+            try {
+              final result = await FirebaseFunctions.instance
+                  .httpsCallable('heartbeatMicRewardSession').call();
+              final data = Map<String, dynamic>.from(result.data as Map);
+              if (mounted) setState(() {
+                micRewardSeconds = (data['accumulatedSeconds'] as num? ?? micRewardSeconds).toInt();
+                if (data['rewarded'] == true) micRewardClaimed = true;
+              });
+              if (data['rewardedNow'] == true && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('مبروك! حصلت على 50,000 كوينز لإكمال ساعتين مايك اليوم.')));
+              }
+            } catch (_) {}
+          });
+        } catch (_) {
+          await widget.room.localParticipant?.setMicrophoneEnabled(false);
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('تعذر بدء احتساب ساعات المايك.')));
+          return;
+        }
+      } else if (!next && widget.isHost) {
+        await _stopMicRewardSession();
+      }
+      if (mounted) setState(() => microphoneOn = next);
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر تغيير حالة الميكروفون. تحقق من الإذن.')));
+    }
+  }
+
+  Future<void> _powerAction(String action) async {
+    if (action == 'minimize') {
+      setState(() => minimized = true);
+    } else if (action == 'share') {
+      await Clipboard.setData(ClipboardData(
+        text: 'انضم إلى غرفة ${widget.title} على LAVORA\\nرمز الغرفة: ${widget.roomId}',
+      ));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تم نسخ دعوة الغرفة. أرسلها لأصدقائك.')));
+    } else if (action == 'exit') {
+      await leave();
+    }
+  }
+
+  Future<void> leave() async {
+    if (leaving) return;
+    setState(() => leaving = true);
+    if (microphoneOn) {
+      try { await widget.room.localParticipant?.setMicrophoneEnabled(false); } catch (_) {}
+      microphoneOn = false;
+    }
+    await _stopMicRewardSession();
+    await widget.room.disconnect();
+    if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> sendGift() async {
+    try {
+      final catalogResult = await FirebaseFunctions.instance.httpsCallable('getGiftCatalog').call();
+      final catalogData = Map<String, dynamic>.from(catalogResult.data as Map);
+      final gifts = (catalogData['gifts'] as List? ?? [])
+          .map((item) => Map<String, dynamic>.from(item as Map)).toList();
+      if (!mounted) return;
+      final selected = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('إرسال هدية للمضيف'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: Column(mainAxisSize: MainAxisSize.min, children: gifts.map((gift) =>
+              ListTile(
+                leading: const Icon(Icons.card_giftcard, color: Colors.amber),
+                title: Text((gift['name'] ?? '').toString()),
+                trailing: Text('${gift['coins']} كوينز'),
+                onTap: () => Navigator.pop(dialogContext, gift),
+              )).toList(),
+            ),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('إلغاء'))],
+        ),
+      );
+      if (selected == null) return;
+      final requestId = const Uuid().v4();
+      await FirebaseFunctions.instance.httpsCallable('sendRoomGift').call({
+        'roomId': widget.roomId,
+        'giftId': selected['id'],
+        'requestId': requestId,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('تم إرسال ${selected['name']} بنجاح.'),
+      ));
+    } on FirebaseFunctionsException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? 'تعذر إرسال الهدية.')),
+      );
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر الاتصال بخدمة الهدايا.')),
+      );
+    }
+  }
+
+  Future<void> manageSpeaker(bool enabled, [String? selectedUid]) async {
+    if (!widget.isHost) return;
+    String? targetUid = selectedUid;
+    if (targetUid == null) {
+      final controller = TextEditingController();
+      targetUid = await showDialog<String>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('منح مقعد متحدث'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'UID المستخدم'),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, controller.text.trim()),
+              child: const Text('منح المقعد')),
+          ],
+        ),
+      );
+      controller.dispose();
+    }
+    if (targetUid == null || targetUid.trim().isEmpty) return;
+    try {
+      await FirebaseFunctions.instance.httpsCallable('setRoomSpeaker').call({
+        'roomId': widget.roomId,
+        'targetUid': targetUid.trim(),
+        'enabled': enabled,
+      });
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(enabled
+            ? 'تم منح المقعد. على المستخدم إعادة دخول الغرفة لتفعيل الميكروفون.'
+            : 'تمت إزالة مقعد المتحدث.'),
+      ));
+    } on FirebaseFunctionsException catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message ?? 'تعذر تحديث مقعد المتحدث.')),
+      );
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('تعذر الاتصال بالخادم.')),
+      );
+    }
+  }
+  @override
+  void dispose() { micRewardHeartbeat?.cancel(); unawaited(_stopMicRewardSession()); widget.room.disconnect(); super.dispose(); }
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: Text(minimized ? 'LAVORA • الغرفة مصغّرة' : widget.title),
+      leading: IconButton(
+        tooltip: 'قائمة الغرفة', icon: const Icon(Icons.power_settings_new),
+        onPressed: () async {
+          final action = await showMenu<String>(
+            context: context, position: const RelativeRect.fromLTRB(0, 80, 12, 0),
+            items: const [
+              PopupMenuItem(value: 'minimize', child: ListTile(dense: true, leading: Icon(Icons.remove), title: Text('تصغير الغرفة'))),
+              PopupMenuItem(value: 'share', child: ListTile(dense: true, leading: Icon(Icons.share), title: Text('مشاركة الغرفة'))),
+              PopupMenuItem(value: 'exit', child: ListTile(dense: true, leading: Icon(Icons.logout), title: Text('خروج'))),
+            ],
+          );
+          if (action != null) await _powerAction(action);
+        },
+      ),
+      actions: [
+        if (!widget.isHost)
+          IconButton(
+            tooltip: 'إرسال هدية',
+            onPressed: sendGift,
+            icon: const Icon(Icons.card_giftcard),
+          ),
+      ],
+    ),
+    body: Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF080D12),
+        image: widget.imageUrl.isNotEmpty ? DecorationImage(
+          image: CachedNetworkImageProvider(widget.imageUrl, maxWidth: 960, maxHeight: 960), fit: BoxFit.cover,
+          colorFilter: ColorFilter.mode(Colors.black.withOpacity(.48), BlendMode.darken),
+        ) : null,
+      ),
+      child: minimized
+      ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.graphic_eq, size: 44, color: Colors.amber),
+          const SizedBox(height: 8),
+          Text('الغرفة مستمرة في الخلفية: ${widget.title}'),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            onPressed: () => setState(() => minimized = false),
+            icon: const Icon(Icons.open_in_full), label: const Text('العودة إلى الغرفة')),
+          TextButton(onPressed: leaving ? null : leave, child: const Text('إنهاء الاتصال')),
+        ]))
+      : ListView(padding: const EdgeInsets.all(24), children: [
+        const Icon(Icons.graphic_eq, size: 88, color: Colors.amber), const SizedBox(height: 18),
+        if (widget.isHost) ...[_hostDailyMicTask(), const SizedBox(height: 12)],
+        Text(widget.title, style: Theme.of(context).textTheme.headlineSmall),
+        const SizedBox(height: 8), Text(widget.isHost ? 'أنت مضيف الغرفة' : 'أنت مستمع في الغرفة'),
+        const SizedBox(height: 16),
+        StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance.collection('rooms').doc(widget.roomId).snapshots(),
+          builder: (context, snapshot) {
+            final data = snapshot.data?.data();
+            final micCapacity = ((data?['micCapacity'] as num?) ?? 12).toInt().clamp(1, 60).toInt();
+            final speakers = (data?['speakers'] as List? ?? [])
+                .map((e) => e.toString()).take(micCapacity).toList();
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Expanded(child: Text('مقاعد الميكروفون • $micCapacity',
+                      style: const TextStyle(fontWeight: FontWeight.bold))),
+                    if (widget.isHost)
+                      IconButton(
+                        tooltip: 'منح مقعد',
+                        onPressed: () => manageSpeaker(true),
+                        icon: const Icon(Icons.person_add_alt_1, color: Color(0xFFE7BD62)),
+                      ),
+                  ]),
+                  GridView.count(
+                    crossAxisCount: 4,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 8,
+                    childAspectRatio: .82,
+                    children: List.generate(micCapacity, (index) {
+                      final occupied = index < speakers.length;
+                      final uid = occupied ? speakers[index] : null;
+                      final isMe = uid != null && uid == FirebaseAuth.instance.currentUser?.uid;
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: widget.isHost
+                          ? () => occupied
+                              ? (isMe ? null : manageSpeaker(false, uid))
+                              : manageSpeaker(true)
+                          : null,
+                        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(shape: BoxShape.circle,
+                              border: Border.all(color: occupied ? const Color(0xFFE7BD62) : const Color(0xFF72547E))),
+                            child: CircleAvatar(
+                              radius: 22,
+                              backgroundColor: occupied ? const Color(0xFF4A237A) : const Color(0xFF102B2A),
+                              child: Icon(occupied ? Icons.mic : Icons.mic_none,
+                                color: occupied ? const Color(0xFFFFD987) : const Color(0xFFCDBDD4), size: 20),
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(occupied ? (isMe ? 'أنت' : 'متحدث') : 'مقعد ${index + 1}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 10, color: Color(0xFFFFEBD0))),
+                        ]),
+                      );
+                    }),
+                  ),
+                ]),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+        const SizedBox(height: 14),
+        if (widget.canPublish) FilledButton.icon(onPressed: toggleMicrophone,
+          icon: Icon(microphoneOn ? Icons.mic : Icons.mic_off),
+          label: Text(microphoneOn ? 'إيقاف الميكروفون' : 'تشغيل الميكروفون'))
+        else const Text('أنت مستمع. سيُتاح الميكروفون عند منحك مقعد متحدث.'),
+        const SizedBox(height: 12),
+        OutlinedButton.icon(onPressed: leaving ? null : leave,
+          icon: const Icon(Icons.call_end), label: const Text('مغادرة الغرفة')),
+        if (widget.isHost && widget.onClose != null) ...[
+          const SizedBox(height: 8),
+          TextButton(onPressed: () async { await widget.onClose!(); if (mounted) await leave(); },
+            child: const Text('إغلاق الغرفة نهائياً')),
+        ],
+      ]),
+    ),
+  );
+}
