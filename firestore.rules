@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function activeUser() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active';
+    }
+    function isRoomHost(roomId) {
+      return activeUser()
+        && get(/databases/$(database)/documents/rooms/$(roomId)).data.hostUid == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      // Users may edit profile presentation only. Roles, badges, balances,
+      // invitation counters and account status are server-managed.
+      // A verified user may create only their own basic profile if callable
+      // Functions are unavailable on the Firebase no-cost plan. Privileged
+      // fields and wallet data cannot be supplied by the client.
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && (request.auth.token.email_verified == true
+          || request.auth.token.phone_number is string)
+        && request.resource.data.keys().hasOnly([
+          'uid', 'email', 'phoneNumber', 'role', 'accountStatus',
+          'createdAt', 'inviteCode', 'invitedCount', 'invitationRewards'
+        ])
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'user'
+        && request.resource.data.accountStatus == 'active'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.inviteCode == 'LAV-' + uid.upper()
+        && request.resource.data.invitedCount == 0
+        && request.resource.data.invitationRewards == 0
+        && ((request.auth.token.email_verified == true
+              && request.resource.data.email == request.auth.token.email)
+            || (request.auth.token.phone_number is string
+              && request.resource.data.phoneNumber == request.auth.token.phone_number));
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'photoUrl', 'popularImageUrl', 'bio'
+        ]);
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow read: if activeUser();
+      // Room creation and moderation are performed by trusted backend functions.
+      allow create, update, delete: if false;
+      match /messages/{messageId} {
+        allow read: if activeUser();
+        allow create: if activeUser()
+          && request.resource.data.keys().hasOnly(['uid', 'text', 'createdAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 1000;
+        allow update, delete: if false;
+      }
+    }
+
+    match /agencies/{agencyId} {
+      allow read: if activeUser();
+      allow write: if false;
+    }
+    match /supportTickets/{ticketId} {
+      allow create: if activeUser()
+        && request.resource.data.keys().hasOnly(['uid', 'subject', 'message', 'createdAt', 'status'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.subject is string
+        && request.resource.data.subject.size() >= 2
+        && request.resource.data.subject.size() <= 120
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 2
+        && request.resource.data.message.size() <= 4000
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.status == 'open';
+      allow read, update, delete: if false;
+    }
+    // Wallets, gifts, transactions, withdrawals, roles, permissions and audit
+    // records must only be changed by trusted server code.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
