@@ -110,7 +110,9 @@ class _RegisterScreenState extends State<RegisterScreen>
 
     setState(() => loading = true);
     try {
-      await InvitationService().validateInvitationCode(normalizedInviteCode);
+      if (normalizedInviteCode.isNotEmpty) {
+        await InvitationService().validateInvitationCode(normalizedInviteCode);
+      }
       if (user == null) {
         final credential = await FirebaseAuth.instance.createUserWithEmailAndPassword(
           email: normalizedEmail,
