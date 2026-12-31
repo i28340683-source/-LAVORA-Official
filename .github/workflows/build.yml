@@ -16,7 +16,7 @@ jobs:
 
     steps:
       - name: تنزيل المشروع
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: تجهيز Flutter
         uses: subosito/flutter-action@v2
@@ -186,7 +186,7 @@ jobs:
         run: flutter pub get
 
       - name: تجهيز Node.js لخدمات Firebase
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -203,7 +203,7 @@ jobs:
         run: flutter build apk --release
 
       - name: رفع ملف تطبيق Android
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: app-release
           path: build/app/outputs/flutter-apk/app-release.apk
