@@ -214,7 +214,7 @@ jobs:
         run: flutter build appbundle --release
 
       - name: رفع حزمة Google Play
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: app-release-aab
           path: build/app/outputs/bundle/release/app-release.aab
@@ -238,7 +238,7 @@ jobs:
           test -s build/web/main.dart.js
 
       - name: رفع نسخة الويب
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: lavora-web
           path: build/web/
