@@ -134,7 +134,10 @@ class _RoomsPageState extends State<RoomsPage> {
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
           title: const Text('إنشاء غرفة صوتية'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(controller: controller, autofocus: true, maxLength: 60,
               decoration: const InputDecoration(labelText: 'اسم الغرفة')),
             const SizedBox(height: 12),
@@ -179,7 +182,9 @@ class _RoomsPageState extends State<RoomsPage> {
                   ? 'اختيار صورة الشائعة'
                   : 'تم اختيار صورة الشائعة'),
             ),
-          ]),
+              ]),
+            ),
+          ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('إلغاء')),
             FilledButton(onPressed: () => Navigator.pop(dialogContext, {
