@@ -331,8 +331,11 @@ jobs:
           test -s build/web/flutter_bootstrap.js
           test -s build/web/main.dart.js
 
+      - name: إعداد GitHub Pages للنشر عبر Actions
+        uses: actions/configure-pages@v5
+
       - name: رفع ملفات GitHub Pages
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: build/web
 
