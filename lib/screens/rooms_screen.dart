@@ -819,7 +819,7 @@ class _LiveRoomPageState extends State<_LiveRoomPage> {
                           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                             const Text('إضافة أغاني من الهاتف', style: TextStyle(
                               color: Color(0xFFFFE7A8), fontWeight: FontWeight.bold)),
-                            Text(selectedSongName.isEmpty ? 'اختيار ملف صوتي وتشغيله على جهازك' : selectedSongName,
+                            Text(selectedSongName.isEmpty ? 'اختيار أغنية لتشغيلها لجميع الموجودين بالغرفة' : selectedSongName,
                               maxLines: 1, overflow: TextOverflow.ellipsis,
                               style: const TextStyle(color: Colors.white70, fontSize: 11)),
                           ])),
