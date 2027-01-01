@@ -4,7 +4,7 @@
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#0A0A0A">
+  <meta name="theme-color" content="#1A0F05">
   <meta name="description" content="LAVORA - غرف صوتية اجتماعية مباشرة">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -14,6 +14,8 @@
   <link rel="apple-touch-icon" href="icons/lavora-192.png">
   <title>LAVORA - لافورا</title>
   <style>
+    html, body { min-height: 100%; background: radial-gradient(ellipse at 50% 0%, rgba(116, 74, 20, .34), transparent 48%), linear-gradient(155deg, #241507 0%, #120D08 52%, #080706 100%); }
+    body { margin: 0; color: #F7E8BD; }
     #lavora-install-wrap {
       position: fixed;
       z-index: 99999;
@@ -65,7 +67,7 @@
 <body>
   <div id="lavora-install-wrap">
     <button id="lavora-install-btn" type="button" aria-label="تثبيت LAVORA من Google Chrome">
-      تثبيت لافورا ↓
+      تنزيل وتثبيت لافورا ↓
     </button>
   </div>
   <div id="lavora-install-note" role="status" hidden></div>
@@ -95,18 +97,22 @@
           return;
         }
         if (deferredPrompt) {
-          deferredPrompt.prompt();
+          await deferredPrompt.prompt();
           const choice = await deferredPrompt.userChoice;
           deferredPrompt = null;
           if (choice && choice.outcome === 'accepted') {
             installBtn.hidden = true;
           }
+          if (choice && choice.outcome === 'dismissed') {
+            note.textContent = 'لم يتم التثبيت بعد. اضغط الزر مرة أخرى أو افتح قائمة Chrome (⋮) واختر «تثبيت التطبيق».';
+            note.hidden = false;
+          }
           return;
         }
         const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
         note.textContent = isIOS
-          ? 'لتثبيت لافورا على iPhone: افتح الصفحة في Safari، اضغط زر المشاركة، ثم اختر «إضافة إلى الشاشة الرئيسية».'
-          : 'لتثبيت لافورا: افتح قائمة Chrome (⋮)، ثم اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية».';
+          ? 'لتنزيل لافورا على iPhone: افتح الصفحة في Safari، اضغط زر المشاركة، ثم اختر «إضافة إلى الشاشة الرئيسية». لا تستخدم نسخ الرابط.'
+          : 'لتنزيل وتثبيت لافورا على Android: افتح قائمة Chrome (⋮)، ثم اختر «تثبيت التطبيق» أو «إضافة إلى الشاشة الرئيسية». إذا ظهر زر «تثبيت» في أسفل الصفحة فاضغطه. لا يتم نسخ الرابط.';
         note.hidden = false;
         window.setTimeout(() => { note.hidden = true; }, 7000);
       });
@@ -122,12 +128,12 @@
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {
-        navigator.serviceWorker.register("./sw.js").catch((error) => {
+        navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch((error) => {
           console.error("LAVORA service worker registration failed:", error);
         });
       });
     }
   </script>
-  <script src="flutter_bootstrap.js" async></script>
+  <script src="flutter_bootstrap.js?v=20261231-3" async></script>
 </body>
 </html>
