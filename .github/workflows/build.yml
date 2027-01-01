@@ -7,6 +7,8 @@ permissions:
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -65,11 +67,13 @@ jobs:
 
           # Keep Android build settings compatible with the app's Firebase/LiveKit packages.
           if app.suffix == ".kts":
+              app_text = app_text.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 36")
               app_text = app_text.replace("minSdk = flutter.minSdkVersion", "minSdk = 23")
               app_text = app_text.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 34")
               if "multiDexEnabled = true" not in app_text:
                   app_text = app_text.replace("defaultConfig {", "defaultConfig {\n        multiDexEnabled = true", 1)
           else:
+              app_text = app_text.replace("compileSdkVersion flutter.compileSdkVersion", "compileSdkVersion 36")
               app_text = app_text.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 23")
               app_text = app_text.replace("targetSdkVersion flutter.targetSdkVersion", "targetSdkVersion 34")
               if "multiDexEnabled true" not in app_text:
@@ -124,6 +128,9 @@ jobs:
               if "signingConfig signingConfigs.release" not in app_text:
                   app_text = app_text.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
           app.write_text(app_text)
+
+          # Keep Flutter's generated Android library Gradle configuration unchanged.
+          # The previous reflective compileSdk callback caused Android project evaluation to fail.
 
           # Add required network, microphone, audio, Bluetooth and notification permissions.
           manifest = Path("android/app/src/main/AndroidManifest.xml")
@@ -185,6 +192,53 @@ jobs:
       - name: تثبيت مكتبات Flutter
         run: flutter pub get
 
+      - name: توحيد compileSdk لمكتبات Android التابعة للإضافات
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          cache = Path.home() / ".pub-cache" / "hosted" / "pub.dev"
+          changed = []
+          inspected = []
+          patterns = [
+              (r"(compileSdkVersion\s*=?\s*)(?:\d+|flutter\.compileSdkVersion)", r"\g<1>36"),
+              (r"(compileSdk\s*=?\s*)(?:\d+|flutter\.compileSdkVersion)", r"\g<1>36"),
+          ]
+          for package in cache.glob("*/android/build.gradle*"):
+              source = package.read_text()
+              updated = source
+              for pattern, value in patterns:
+                  updated = re.sub(pattern, value, updated)
+              if updated != source:
+                  package.write_text(updated)
+                  changed.append(str(package))
+              if package.parent.parent.name.startswith("file_picker-"):
+                  inspected.append(package)
+                  final_text = package.read_text()
+                  declarations = re.findall(r"compileSdk(?:Version)?\s*=?\s*([^\s;]+)", final_text)
+                  print(f"file_picker Gradle: {package}")
+                  print(f"compileSdk declarations after patch: {declarations}")
+                  if not declarations or any(value not in ("36",) for value in declarations):
+                      raise SystemExit("file_picker compileSdk was not successfully raised to 36")
+          if not inspected:
+              raise SystemExit("file_picker Android Gradle file was not found in pub cache")
+          print("Updated Android plugin compileSdk to 36:")
+          print("\n".join(changed) if changed else "No plugin declarations needed changes.")
+          PY
+
+      - name: إنشاء أيقونة LAVORA الأصلية لأجهزة Android
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin
+          set -euo pipefail
+          declare -A sizes=( [mdpi]=48 [hdpi]=72 [xhdpi]=96 [xxhdpi]=144 [xxxhdpi]=192 )
+          for density in "${!sizes[@]}"; do
+            mkdir -p "android/app/src/main/res/mipmap-${density}"
+            rsvg-convert -w "${sizes[$density]}" -h "${sizes[$density]}" web/icons/lavora.svg > "android/app/src/main/res/mipmap-${density}/ic_launcher.png"
+          done
+          test -s android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+
       - name: تجهيز Node.js لخدمات Firebase
         uses: actions/setup-node@v4
         with:
@@ -227,7 +281,7 @@ jobs:
           test -s web/icons/lavora-512.png
 
       - name: بناء نسخة الويب للتثبيت من Chrome
-        run: flutter build web --release --base-href /-LAVORA-Official/
+        run: flutter build web --release --base-href /LAVORA/
 
       - name: التحقق من ملفات تشغيل Flutter Web
         run: |
@@ -241,13 +295,50 @@ jobs:
           name: lavora-web
           path: build/web/
 
-      - name: تجهيز ملفات GitHub Pages
+
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: تنزيل المشروع
+        uses: actions/checkout@v4
+
+      - name: تجهيز Flutter للويب
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: تفعيل الويب وتثبيت المكتبات
+        run: |
+          flutter config --enable-web
+          flutter pub get
+
+      - name: إنشاء أيقونات Chrome المطلوبة للتثبيت
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin
+          rsvg-convert -w 192 -h 192 web/icons/lavora.svg > web/icons/lavora-192.png
+          rsvg-convert -w 512 -h 512 web/icons/lavora.svg > web/icons/lavora-512.png
+          test -s web/icons/lavora-192.png
+          test -s web/icons/lavora-512.png
+
+      - name: بناء نسخة الويب للتثبيت من Chrome
+        run: flutter build web --release --base-href /LAVORA/
+
+      - name: التحقق من ملفات تشغيل Flutter Web
+        run: |
+          test -s build/web/index.html
+          test -s build/web/flutter_bootstrap.js
+          test -s build/web/main.dart.js
+
+      - name: رفع ملفات GitHub Pages
         uses: actions/upload-pages-artifact@v3
         with:
           path: build/web
 
   deploy:
-    needs: build
+    if: github.event_name == 'push'
+    needs: web
     runs-on: ubuntu-latest
     concurrency:
       group: lavora-github-pages

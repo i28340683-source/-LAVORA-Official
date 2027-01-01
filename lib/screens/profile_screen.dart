@@ -6,6 +6,36 @@ import 'package:flutter/material.dart';
 import 'admin_screen.dart';
 import 'login_screen.dart';
 import 'wallet_screen.dart';
+import 'daily_reward_screen.dart';
+import 'agencies_screen.dart';
+
+const Map<String, Map<String, String>> _profileCountryLabels = {
+  'LB': {'name':'لبنان','flag':'🇱🇧'},
+  'SY': {'name':'سوريا','flag':'🇸🇾'},
+  'EG': {'name':'مصر','flag':'🇪🇬'},
+  'IQ': {'name':'العراق','flag':'🇮🇶'},
+  'PS': {'name':'فلسطين','flag':'🇵🇸'},
+  'JO': {'name':'الأردن','flag':'🇯🇴'},
+  'SA': {'name':'السعودية','flag':'🇸🇦'},
+  'AE': {'name':'الإمارات','flag':'🇦🇪'},
+  'KW': {'name':'الكويت','flag':'🇰🇼'},
+  'QA': {'name':'قطر','flag':'🇶🇦'},
+  'BH': {'name':'البحرين','flag':'🇧🇭'},
+  'OM': {'name':'عُمان','flag':'🇴🇲'},
+  'YE': {'name':'اليمن','flag':'🇾🇪'},
+  'SD': {'name':'السودان','flag':'🇸🇩'},
+  'LY': {'name':'ليبيا','flag':'🇱🇾'},
+  'TN': {'name':'تونس','flag':'🇹🇳'},
+  'DZ': {'name':'الجزائر','flag':'🇩🇿'},
+  'MA': {'name':'المغرب','flag':'🇲🇦'},
+  'MR': {'name':'موريتانيا','flag':'🇲🇷'},
+  'SO': {'name':'الصومال','flag':'🇸🇴'},
+  'DJ': {'name':'جيبوتي','flag':'🇩🇯'},
+  'KM': {'name':'جزر القمر','flag':'🇰🇲'},
+  'IN': {'name':'الهند','flag':'🇮🇳'},
+  'PK': {'name':'باكستان','flag':'🇵🇰'},
+  'BD': {'name':'بنغلاديش','flag':'🇧🇩'},
+};
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -68,6 +98,8 @@ class _ProfilePageState extends State<ProfilePage> {
           .collection('users')
           .doc(user.uid)
           .update({'photoUrl': photoUrl});
+      await FirebaseFirestore.instance.collection('publicProfiles').doc(user.uid)
+          .set({'photoUrl': photoUrl, 'updatedAt': FieldValue.serverTimestamp()}, SetOptions(merge: true));
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -154,6 +186,13 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       final uid = FirebaseAuth.instance.currentUser!.uid;
       await FirebaseFirestore.instance.collection('users').doc(uid).update(result);
+      await FirebaseFirestore.instance.collection('publicProfiles').doc(uid).set({
+        'displayName': result['displayName'],
+        'photoUrl': (data['photoUrl'] ?? '').toString(),
+        'countryCode': (data['countryCode'] ?? 'LB').toString(),
+        'age': (data['age'] as num?)?.toInt() ?? 0,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('تم تحديث الملف الشخصي.')));
@@ -199,7 +238,7 @@ class _ProfilePageState extends State<ProfilePage> {
           if (data == null) {
             return const Center(child: Text('لم يتم إنشاء ملف لهذا الحساب بعد.'));
           }
-          final displayName = (data['displayName'] ?? user.displayName ?? user.email?.split('@').first ?? 'عضو لافورا').toString();
+          final displayName = (data['displayName'] ?? user.displayName ?? 'عضو لافورا').toString();
           final username = (data['username'] ?? '@${user.uid.substring(0, user.uid.length > 8 ? 8 : user.uid.length)}').toString();
           final publicUid = (data['publicId'] ?? data['lavoraId'] ?? 'LAVORA-10000').toString();
           final followers = (data['followersCount'] ?? 0).toString();
@@ -210,11 +249,42 @@ class _ProfilePageState extends State<ProfilePage> {
           final role = (data['role'] ?? 'user').toString();
           final badges = Map<String, dynamic>.from(data['badges'] as Map? ?? {});
           final inviteCode = (data['inviteCode'] ?? 'غير متوفر').toString();
+           final country = _profileCountryLabels[(data['countryCode'] ?? '').toString()];
+           final age = (data['age'] as num?)?.toInt();
           final invitedCount = (data['invitedCount'] ?? 0).toString();
-          final contact = (data['email'] ?? data['phoneNumber'] ?? user.email ?? 'غير متوفر').toString();
           return ListView(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(16),
             children: [
+              Card(
+                color: const Color(0xFF173D30),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+                  leading: const CircleAvatar(
+                    backgroundColor: Color(0xFFE7BD62),
+                    child: Icon(Icons.calendar_month, color: Color(0xFF321720)),
+                  ),
+                  title: const Text('تسجيل الدخول اليومي',
+                      style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                  subtitle: const Text('ادخل يومياً واستلم 5,000 كوينز',
+                      style: TextStyle(color: Color(0xFFE7D7B7))),
+                  trailing: const Icon(Icons.chevron_left, color: Color(0xFFE7BD62)),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const DailyRewardPage()),
+                  ),
+                ),
+              ),
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.task_alt, color: Color(0xFFE7BD62)),
+                  title: const Text('المهام اليومية',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: const Text('تابع مهامك ومكافآتك اليومية'),
+                  trailing: const Icon(Icons.chevron_left),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MicDailyTaskPage()),
+                  ),
+                ),
+              ),
               const SizedBox(height: 12),
               Center(
                 child: InkWell(
@@ -227,23 +297,23 @@ class _ProfilePageState extends State<ProfilePage> {
                         decoration: BoxDecoration(shape: BoxShape.circle,
                           border: Border.all(color: const Color(0xFFE7BD62), width: 3)),
                         child: CircleAvatar(
-                        radius: 48,
+                        radius: 40,
                         backgroundColor: const Color(0xFF392616),
                         backgroundImage: photoUrl.isNotEmpty ? NetworkImage(photoUrl) : null,
                         child: photoUrl.isEmpty
-                            ? const Icon(Icons.person, size: 52, color: Colors.white)
+                            ? const Icon(Icons.person, size: 26, color: Colors.white)
                             : null,
                       )),
                       Positioned(
                         bottom: 0,
                         right: 0,
                         child: CircleAvatar(
-                          radius: 16,
+                          radius: 13,
                           backgroundColor: const Color(0xFFE7BD62),
                           child: uploadingAvatar
                               ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
+                                  width: 13,
+                                  height: 13,
                                   child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                                 )
                               : const Icon(Icons.camera_alt, size: 17, color: Color(0xFF321720)),
@@ -253,13 +323,13 @@ class _ProfilePageState extends State<ProfilePage> {
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 10),
               Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                 InkWell(
                   onTap: pickPopularImage,
                   borderRadius: BorderRadius.circular(24),
                   child: CircleAvatar(
-                    radius: 15,
+                    radius: 12,
                     backgroundColor: const Color(0xFFE7BD62),
                     backgroundImage: popularImageUrl.isNotEmpty ? NetworkImage(popularImageUrl) : null,
                     child: popularImageUrl.isEmpty
@@ -270,7 +340,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 const SizedBox(width: 9),
                 Flexible(child: Text(displayName,
                   maxLines: 1, overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w900, color: Color(0xFFFFE8B5)))),
+                  style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Color(0xFFFFE8B5)))),
                 IconButton(
                   tooltip: 'تغيير صورة الشائعة',
                   onPressed: uploadingAvatar ? null : pickPopularImage,
@@ -278,6 +348,15 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ]),
               const SizedBox(height: 4),
+               if (country != null || age != null)
+                 Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+                   if (country != null)
+                     Chip(avatar: Text(country['flag']!, style: const TextStyle(fontSize: 17)),
+                       label: Text('#${country['name']}')),
+                   if (age != null && age >= 0)
+                     Chip(avatar: const Icon(Icons.cake_outlined, size: 16),
+                       label: Text('$age سنة')),
+                 ]),
               Center(child: Text(username, style: const TextStyle(color: Color(0xFFD9C5A4)))),
               const SizedBox(height: 5),
               Center(child: Text('UID: $publicUid', style: const TextStyle(fontSize: 12, color: Color(0xFFE7BD62)))),
@@ -288,7 +367,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Wrap(alignment: WrapAlignment.center, spacing: 9, runSpacing: 8, children: [
                 if (role != 'user')
                   Chip(avatar: const Icon(Icons.admin_panel_settings, color: Colors.white, size: 17),
-                    backgroundColor: const Color(0xFF9D2635),
+                    backgroundColor: const Color(0xFF176B55),
                     label: Text(roleName(role), style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
                 if (badges['vip'] == true)
                   const Chip(avatar: Icon(Icons.workspace_premium, color: Colors.white, size: 17),
@@ -304,13 +383,22 @@ class _ProfilePageState extends State<ProfilePage> {
                     backgroundColor: Color(0xFF9A6A16), label: Text('شخصية مشهورة', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold))),
               ]),
               const SizedBox(height: 14),
-              Card(child: Padding(padding: const EdgeInsets.symmetric(vertical: 14),
+              Card(child: Padding(padding: const EdgeInsets.symmetric(vertical: 11),
                 child: Row(children: [
                   Expanded(child: _ProfileStat(label: 'المتابعة', value: followers)),
                   Expanded(child: _ProfileStat(label: 'المعجبون', value: fans)),
                   Expanded(child: _ProfileStat(label: 'الكاريزما', value: charisma)),
                 ]))),
               const SizedBox(height: 8),
+              Card(child: ListTile(
+                leading: const Icon(Icons.apartment, color: Color(0xFFE7BD62)),
+                title: const Text('وكالتي', style: TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: const Text('عرض وكالتي أو البحث عن وكالة والتقديم كمضيف'),
+                trailing: const Icon(Icons.chevron_left),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AgenciesPage()),
+                ),
+              )),
               FilledButton.icon(onPressed: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const WalletPage())),
                 icon: const Icon(Icons.account_balance_wallet_outlined), label: const Text('المحفظة')),
@@ -336,11 +424,6 @@ class _ProfilePageState extends State<ProfilePage> {
                 const Center(child: Chip(label: Text('خدمة العملاء'))),
               const SizedBox(height: 18),
               Card(child: ListTile(
-                leading: const Icon(Icons.alternate_email),
-                title: const Text('وسيلة التواصل'),
-                subtitle: Text(contact),
-              )),
-              Card(child: ListTile(
                 leading: const Icon(Icons.info_outline),
                 title: const Text('نبذة'),
                 subtitle: Text((data['bio'] ?? 'أضف نبذة قصيرة عنك').toString()),
@@ -361,7 +444,6 @@ class _ProfilePageState extends State<ProfilePage> {
                 icon: const Icon(Icons.edit_outlined),
                 label: Text(saving ? 'جارٍ الحفظ...' : 'تعديل الملف الشخصي'),
               ),
-              const SizedBox(height: 8),
               const SizedBox(height: 24),
               OutlinedButton.icon(
                 onPressed: signOut,
@@ -382,7 +464,7 @@ class _ProfileStat extends StatelessWidget {
   final String value;
   @override
   Widget build(BuildContext context) => Column(children: [
-    Text(value, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 18, color: Color(0xFFE7BD62))),
+    Text(value, style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: Color(0xFFE7BD62))),
     const SizedBox(height: 4),
     Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFFD9C5A4))),
   ]);
