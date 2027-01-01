@@ -34,12 +34,15 @@ both registered to this project.
 2. Select project `lavora-2b4b8` and the registered Android app.
 3. Include Web only if configuring the Flutter web build. The registered web app ID is
    `1:704382458111:web:1cae7a4ef004d15aec14ca`.
-4. Commit the generated `lib/firebase_options.dart`; it contains public client
-   configuration, not server credentials.
-5. Initialize Firebase in `lib/main.dart` using
-   `DefaultFirebaseOptions.currentPlatform` from the generated file.
-   Until this file is added and initialization is updated, Firebase features are
-   not connected.
+4. The repository already contains `lib/firebase_options.dart` for the Web
+   and Android apps in project `lavora-2b4b8`. The current
+   `lib/main.dart` initializes Firebase with
+   `DefaultFirebaseOptions.currentPlatform` during app startup. Do not rerun
+   `flutterfire configure` or replace this file unless the Firebase project or
+   registered app IDs have intentionally changed.
+5. If you intentionally register another platform (such as iOS), rerun
+   `flutterfire configure` for that platform and update the platform-specific
+   native configuration. The current options getter supports Web and Android only.
 
 ### Enable Firebase products
 
@@ -99,9 +102,11 @@ These are code-level implementations only. Each Firebase-backed feature remains 
 
 ## 4.1 Still required before production
 
-- The Web and Android Firebase client configurations are registered in
-  `lib/firebase_options.dart` and `android/app/google-services.json`.
-  Add the correct iOS configuration file only when an iOS app is registered.
+- The Web and Android client configurations are already present in
+  `lib/firebase_options.dart` and `android/app/google-services.json` for
+  project `lavora-2b4b8`. The Android package in the JSON is
+  `com.lavora.lavora`. Add iOS configuration only after registering an iOS app;
+  `DefaultFirebaseOptions.currentPlatform` currently has no iOS entry.
 - Enable the required Firebase Authentication providers, create Firestore and Storage, and deploy the repository rules and indexes.
 - Deploy Cloud Functions and configure the three LiveKit secrets. Test microphone permissions, speaker promotion and room reconnection on real Android and iOS devices.
 - Integrate a real payment provider for coin top-ups and cash withdrawals. Provider webhooks must verify every payment and payout on the server before balances change.
