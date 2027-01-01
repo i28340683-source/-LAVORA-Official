@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -112,11 +113,18 @@ class _LoginScreenState extends State<LoginScreen> {
       );
     } on FirebaseAuthException catch (e) {
       debugPrint('LAVORA sign-in auth error: ${e.code} - ${e.message}');
-      if (e.code == 'network-request-failed') {
-        showMessage('تعذر الاتصال بخدمة تسجيل الدخول. تحقق من اتصال الإنترنت وحاول مجدداً. (network-request-failed)');
-      } else {
-        showMessage('تعذر تسجيل الدخول. رمز الخطأ: ${e.code}');
-      }
+      final authMessage = switch (e.code) {
+        'unauthorized-domain' => 'نطاق الموقع غير مسموح في Firebase. يجب اعتماد نطاق الموقع في إعدادات Firebase Authentication.',
+        'invalid-credential' || 'wrong-password' || 'user-not-found' => 'بيانات الدخول غير صحيحة أو لا يوجد حساب بهذا البريد. تأكد من البريد وكلمة المرور.',
+        'invalid-email' => 'صيغة البريد الإلكتروني غير صحيحة.',
+        'user-disabled' => 'هذا الحساب موقوف. تواصل مع خدمة العملاء.',
+        'too-many-requests' => 'محاولات كثيرة. انتظر قليلاً ثم حاول مجدداً.',
+        'operation-not-allowed' => 'تسجيل الدخول بالبريد غير مفعّل في إعدادات Firebase.',
+        'network-request-failed' => 'تعذر الاتصال بخدمة تسجيل الدخول. تحقق من الإنترنت وحاول مجدداً.',
+        'invalid-api-key' || 'app-not-authorized' => 'إعدادات ربط Firebase للموقع غير صحيحة.',
+        _ => 'تعذر تسجيل الدخول. رمز الخطأ: ${e.code}',
+      };
+      showMessage(authMessage);
     } on FirebaseException catch (e) {
       debugPrint('LAVORA login profile error: ${e.plugin}/${e.code} - ${e.message}');
       final message = switch (e.code) {
@@ -130,6 +138,72 @@ class _LoginScreenState extends State<LoginScreen> {
       debugPrint('LAVORA unexpected login error: $e');
       debugPrintStack(stackTrace: stackTrace);
       showMessage('تم الاتصال بالحساب لكن تعذر إكمال الدخول. رمز الخطأ: ${e.runtimeType}');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> loginWithFacebook() async {
+    if (!kIsWeb) {
+      showMessage('تسجيل Facebook سيُفعّل على نسخة Android بعد إعداد تطبيق Meta الأصلي. استخدم Chrome حالياً.');
+      return;
+    }
+    if (!widget.firebaseReady) {
+      showMessage('ربط Firebase غير مكتمل بعد. لا يمكن تسجيل الدخول حالياً.');
+      return;
+    }
+
+    setState(() => loading = true);
+    try {
+      final credential = await FirebaseAuth.instance.signInWithPopup(
+        FacebookAuthProvider(),
+      );
+      final user = credential.user;
+      if (user == null) {
+        throw StateError('لم يتم إرجاع حساب Facebook بعد تسجيل الدخول.');
+      }
+
+      final profile = await _loadProfileWithNetworkRetry(user.uid);
+      if (!mounted) return;
+      if (!profile.exists) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => RegisterScreen(
+              firebaseReady: widget.firebaseReady,
+              initialEmail: user.email ?? '',
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (profile.data()?['accountStatus'] != 'active') {
+        await FirebaseAuth.instance.signOut();
+        showMessage('هذا الحساب غير نشط. يرجى التواصل مع خدمة العملاء.');
+        return;
+      }
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const HomePage()),
+      );
+    } on FirebaseAuthException catch (error) {
+      debugPrint('LAVORA Facebook sign-in error: ${error.code} - ${error.message}');
+      final message = switch (error.code) {
+        'operation-not-allowed' => 'تسجيل Facebook غير مفعّل بعد في Firebase Authentication.',
+        'unauthorized-domain' => 'يجب إضافة نطاق LAVORA الحالي إلى النطاقات المسموحة في Firebase.',
+        'account-exists-with-different-credential' => 'هذا البريد مرتبط بطريقة دخول أخرى. ادخل بالطريقة الأصلية أولاً، ثم اربط Facebook من إعدادات الحساب.',
+        'popup-closed-by-user' => 'تم إغلاق نافذة Facebook قبل إكمال تسجيل الدخول.',
+        'popup-blocked' => 'Chrome منع نافذة Facebook. اسمح بالنوافذ المنبثقة ثم حاول مجدداً.',
+        'network-request-failed' => 'تعذر الاتصال. تحقق من الإنترنت وحاول مجدداً.',
+        _ => 'تعذر تسجيل الدخول عبر Facebook (${error.code}).',
+      };
+      showMessage(message);
+    } catch (error, stackTrace) {
+      debugPrint('LAVORA Facebook sign-in unexpected error: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      showMessage('تعذر إكمال تسجيل الدخول عبر Facebook حالياً.');
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -244,6 +318,14 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                 child: const Text('إنشاء حساب جديد'),
               ),
+              if (kIsWeb) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: loading ? null : loginWithFacebook,
+                  icon: const Icon(Icons.facebook, color: Color(0xFF1877F2)),
+                  label: const Text('المتابعة باستخدام Facebook'),
+                ),
+              ],
             ],
           ),
         ),
