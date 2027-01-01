@@ -1076,11 +1076,15 @@ class _LiveRoomPageState extends State<_LiveRoomPage> {
               }
             } catch (_) {}
           });
-        } catch (_) {
-          await widget.room.localParticipant?.setMicrophoneEnabled(false);
-          if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('تعذر بدء احتساب ساعات المايك.')));
-          return;
+        } catch (error) {
+          // Reward tracking must never disable live audio. Keep the microphone
+          // published and report the reward issue separately.
+          debugPrint('LAVORA mic reward session start failed: $error');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('الميكروفون يعمل، لكن تعذر بدء احتساب مكافأة ساعات المايك.')),
+            );
+          }
         }
       } else if (!next && widget.isHost) {
         await _stopMicRewardSession();
