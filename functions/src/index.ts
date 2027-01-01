@@ -27,6 +27,62 @@ async function requireActiveUser(uid: string) {
 
 
 
+export const publishAppAnnouncement = onCall(async (request) => {
+  const actorUid = requireUid(request);
+  const actor = await requireActiveUser(actorUid);
+  if (!["owner", "superAdmin"].includes(String(actor.role))) {
+    throw new HttpsError("permission-denied", "نشر إعلانات تحديث LAVORA متاح لصاحب التطبيق وSuper Admin فقط.");
+  }
+  const title = String(request.data?.title ?? "").trim();
+  const message = String(request.data?.message ?? "").trim();
+  const imageUrl = String(request.data?.imageUrl ?? "").trim();
+  if (title.length < 3 || title.length > 100 || message.length < 5 || message.length > 2000 ||
+      imageUrl.length > 2048 || (imageUrl && !imageUrl.startsWith("https://"))) {
+    throw new HttpsError("invalid-argument", "عنوان الإعلان أو نصه أو رابط صورته غير صالح.");
+  }
+  const announcementRef = db.collection("appAnnouncements").doc();
+  await announcementRef.create({
+    title, message, imageUrl: imageUrl || null,
+    published: true, createdBy: actorUid,
+    publishedAt: FieldValue.serverTimestamp(),
+    createdAt: FieldValue.serverTimestamp()
+  });
+  await db.collection("adminAuditLogs").add({
+    action: "app_announcement_published", actorUid,
+    announcementId: announcementRef.id, title,
+    createdAt: FieldValue.serverTimestamp()
+  });
+  return { success: true, announcementId: announcementRef.id };
+});
+
+const profileCountryNames: Record<string, string> = {
+  LB: "لبنان",
+  SY: "سوريا",
+  EG: "مصر",
+  IQ: "العراق",
+  PS: "فلسطين",
+  JO: "الأردن",
+  SA: "السعودية",
+  AE: "الإمارات",
+  KW: "الكويت",
+  QA: "قطر",
+  BH: "البحرين",
+  OM: "عُمان",
+  YE: "اليمن",
+  SD: "السودان",
+  LY: "ليبيا",
+  TN: "تونس",
+  DZ: "الجزائر",
+  MA: "المغرب",
+  MR: "موريتانيا",
+  SO: "الصومال",
+  DJ: "جيبوتي",
+  KM: "جزر القمر",
+  IN: "الهند",
+  PK: "باكستان",
+  BD: "بنغلاديش",
+};
+
 export const completeRegistration = onCall(async (request) => {
   const uid = requireUid(request);
   const authEmail = request.auth?.token.email;
@@ -44,6 +100,18 @@ export const completeRegistration = onCall(async (request) => {
   }
 
   const code = String(request.data?.code ?? "").trim().toUpperCase();
+  const displayName = String(request.data?.displayName ?? "").trim();
+  const countryCode = String(request.data?.countryCode ?? "").trim().toUpperCase();
+  const birthDate = String(request.data?.birthDate ?? "").trim();
+  const age = Number(request.data?.age);
+  const photoUrl = String(request.data?.photoUrl ?? "").trim();
+  if (displayName.length < 2 || displayName.length > 40 ||
+      !profileCountryNames[countryCode] ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(birthDate) ||
+      !Number.isInteger(age) || age < 0 || age > 120 ||
+      photoUrl.length > 2048 || (photoUrl && !photoUrl.startsWith("https://"))) {
+    throw new HttpsError("invalid-argument", "يرجى إكمال الاسم والبلد وتاريخ الميلاد بصورة صحيحة.");
+  }
   let inviterRef: DocumentReference | null = null;
   if (code) {
     if (code.length > 32) {
@@ -79,17 +147,21 @@ export const completeRegistration = onCall(async (request) => {
 
     transaction.create(userRef, {
       uid,
-      ...(hasVerifiedEmail ? { email: authEmail } : {}),
-      ...(hasVerifiedPhone ? { phoneNumber: authPhoneNumber } : {}),
       role: "user",
       accountStatus: "active",
       createdAt: FieldValue.serverTimestamp(),
       inviteCode: "LAV-" + uid.toUpperCase(),
       invitedCount: 0,
       invitationRewards: 0,
+      displayName, countryCode, birthDate, age,
+      ...(photoUrl ? { photoUrl } : {}),
       ...(inviterRef ? { invitedBy: inviterRef.id, invitationCodeUsed: code } : {})
     });
   });
+  await db.collection("publicProfiles").doc(uid).set({
+    uid, displayName, countryCode, age, photoUrl,
+    updatedAt: FieldValue.serverTimestamp()
+  }, { merge: true });
   return { success: true };
 });
 
@@ -206,10 +278,7 @@ function previousUtcDay(day: string): string {
 }
 
 function rewardForStreak(streak: number): { type: "coins" | "frame" | "entrance"; amount?: number; itemId?: string; label: string } {
-  const day = ((streak - 1) % 7) + 1;
-  if (day === 6) return { type: "entrance", itemId: "daily_entrance_01", label: "دخولية يومية" };
-  if (day === 7) return { type: "frame", itemId: "daily_frame_01", label: "إطار يومي" };
-  return { type: "coins", amount: day === 5 ? 25 : day * 5, label: "كوينز" };
+  return { type: "coins", amount: 5000, label: "كوينز يومية" };
 }
 
 export const dailyRewardStatus = onCall(async (request) => {
@@ -292,14 +361,47 @@ export const claimDailyReward = onCall(async (request) => {
   return result;
 });
 
+const roomCountryNames: Record<string, string> = {
+  LB: "لبنان",
+  SY: "سوريا",
+  EG: "مصر",
+  IQ: "العراق",
+  PS: "فلسطين",
+  JO: "الأردن",
+  SA: "السعودية",
+  AE: "الإمارات",
+  KW: "الكويت",
+  QA: "قطر",
+  BH: "البحرين",
+  OM: "عُمان",
+  YE: "اليمن",
+  SD: "السودان",
+  LY: "ليبيا",
+  TN: "تونس",
+  DZ: "الجزائر",
+  MA: "المغرب",
+  MR: "موريتانيا",
+  SO: "الصومال",
+  DJ: "جيبوتي",
+  KM: "جزر القمر",
+  IN: "الهند",
+  PK: "باكستان",
+  BD: "بنغلاديش",
+};
+
 export const createRoom = onCall(async (request) => {
   const uid = requireUid(request);
   const user = await requireActiveUser(uid);
   const title = String(request.data?.title ?? "").trim();
   const micCapacity = Number(request.data?.micCapacity ?? 12);
   const imageUrl = String(request.data?.imageUrl ?? "").trim();
-  if (imageUrl.length > 2048 || (imageUrl && !imageUrl.startsWith("https://"))) {
-    throw new HttpsError("invalid-argument", "رابط خلفية الغرفة غير صالح.");
+  const popularImageUrl = String(request.data?.popularImageUrl ?? "").trim();
+  const countryCode = String(request.data?.countryCode ?? "LB").trim().toUpperCase();
+  if (!roomCountryNames[countryCode]) {
+    throw new HttpsError("invalid-argument", "رمز بلد الغرفة غير صالح.");
+  }
+  if ([imageUrl, popularImageUrl].some((url) => url.length > 2048 || (url && !url.startsWith("https://")))) {
+    throw new HttpsError("invalid-argument", "رابط صورة الغرفة أو صورة الشائعة غير صالح.");
   }
   if (title.length < 2 || title.length > 60) {
     throw new HttpsError("invalid-argument", "اسم الغرفة يجب أن يكون بين حرفين و60 حرفاً.");
@@ -313,10 +415,13 @@ export const createRoom = onCall(async (request) => {
     roomId: roomRef.id,
     title,
     micCapacity,
+    countryCode,
+    countryName: roomCountryNames[countryCode],
     ...(imageUrl ? { imageUrl } : {}),
     hostUid: uid,
     hostName: String(user.displayName ?? "مضيف LAVORA").slice(0, 40),
-    hostPhotoUrl: String(user.popularImageUrl ?? user.photoUrl ?? ""),
+    hostPhotoUrl: popularImageUrl || String(user.popularImageUrl ?? user.photoUrl ?? ""),
+    ...(popularImageUrl ? { popularImageUrl } : {}),
     isPopular: user.isPopular === true || user.popular === true,
     status: "open",
     speakers: [uid],
@@ -324,6 +429,136 @@ export const createRoom = onCall(async (request) => {
     updatedAt: FieldValue.serverTimestamp()
   });
   return { roomId: roomRef.id };
+});
+
+export const updateRoomSettings = onCall(async (request) => {
+  const actorUid = requireUid(request);
+  const actor = await requireActiveUser(actorUid);
+  const roomId = String(request.data?.roomId ?? "").trim();
+  const title = String(request.data?.title ?? "").trim();
+  const level = Number(request.data?.roomLevel ?? 1);
+  const moderatorUid = String(request.data?.moderatorUid ?? "").trim();
+  const imageUrl = String(request.data?.imageUrl ?? "").trim();
+  const popularImageUrl = String(request.data?.popularImageUrl ?? "").trim();
+  const allowEntranceEffects = request.data?.allowEntranceEffects !== false;
+  const allowGiftEffects = request.data?.allowGiftEffects !== false;
+  const countryCode = String(request.data?.countryCode ?? 'LB').trim().toUpperCase();
+  if (!roomCountryNames[countryCode]) throw new HttpsError('invalid-argument', 'بلد الغرفة غير مدعوم.');
+  if (!roomId || roomId.length > 128 || title.length < 2 || title.length > 60 ||
+      !Number.isInteger(level) || level < 1 || level > 100 ||
+      moderatorUid.length > 128 ||
+      [imageUrl, popularImageUrl].some((url) => url.length > 2048 || (url && !url.startsWith("https://")))) {
+    throw new HttpsError("invalid-argument", "بيانات إعدادات الغرفة أو الصور غير صالحة.");
+  }
+  const roomRef = db.collection("rooms").doc(roomId);
+  const ownerRef = db.collection("users").doc(actorUid);
+  await db.runTransaction(async (transaction) => {
+    const roomSnap = await transaction.get(roomRef);
+    const ownerSnap = await transaction.get(ownerRef);
+    if (!roomSnap.exists || roomSnap.data()?.status !== "open") {
+      throw new HttpsError("not-found", "الغرفة غير موجودة أو مغلقة.");
+    }
+    const room = roomSnap.data()!;
+    const isHost = String(room.hostUid ?? "") === actorUid;
+    const isGlobalAdmin = ["owner", "superAdmin"].includes(String(actor.role));
+    if (!isHost && !isGlobalAdmin) {
+      throw new HttpsError("permission-denied", "إعدادات الغرفة متاحة لمالكها والإدارة العليا فقط.");
+    }
+    if (moderatorUid) {
+      const moderatorRef = db.collection("users").doc(moderatorUid);
+      const moderatorSnap = await transaction.get(moderatorRef);
+      if (!moderatorSnap.exists || moderatorSnap.data()?.accountStatus !== "active") {
+        throw new HttpsError("not-found", "حساب مشرف الغرفة غير موجود أو غير نشط.");
+      }
+    }
+    const updates: Record<string, unknown> = {
+      title,
+      roomLevel: level,
+      allowEntranceEffects,
+      allowGiftEffects,
+      countryCode,
+      countryName: roomCountryNames[countryCode],
+      updatedAt: FieldValue.serverTimestamp()
+    };
+    if (moderatorUid) updates.moderatorUid = moderatorUid;
+    else updates.moderatorUid = FieldValue.delete();
+    if (imageUrl) updates.imageUrl = imageUrl;
+    if (popularImageUrl) {
+      updates.hostPhotoUrl = popularImageUrl;
+      transaction.update(ownerRef, { popularImageUrl, updatedAt: FieldValue.serverTimestamp() });
+    }
+    transaction.update(roomRef, updates);
+    const auditRef = db.collection("adminAuditLogs").doc();
+    transaction.create(auditRef, {
+      action: "room_settings_updated", actorUid, roomId, title,
+      roomLevel: level, moderatorUid: moderatorUid || null,
+      backgroundChanged: !!imageUrl, popularImageChanged: !!popularImageUrl,
+      allowEntranceEffects, allowGiftEffects, countryCode,
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+  return { success: true, title, roomLevel: level, moderatorUid, countryCode, countryName: roomCountryNames[countryCode], imageUrl, popularImageUrl };
+});
+
+export const sendRoomReaction = onCall(async (request) => {
+  const uid = requireUid(request);
+  await requireActiveUser(uid);
+  const roomId = String(request.data?.roomId ?? "").trim();
+  const emoji = String(request.data?.emoji ?? "");
+  const allowed = ["👏", "❤️", "😂", "🔥", "😍", "🎉", "😘", "🤩"];
+  if (!roomId || roomId.length > 128 || !allowed.includes(emoji)) {
+    throw new HttpsError("invalid-argument", "التفاعل غير صالح.");
+  }
+  const roomRef = db.collection("rooms").doc(roomId);
+  const reactionRef = roomRef.collection("reactions").doc();
+  await db.runTransaction(async (transaction) => {
+    const room = await transaction.get(roomRef);
+    if (!room.exists || room.data()?.status !== "open") {
+      throw new HttpsError("not-found", "الغرفة غير موجودة أو مغلقة.");
+    }
+    transaction.create(reactionRef, {
+      uid, emoji, createdAt: FieldValue.serverTimestamp()
+    });
+  });
+  return { success: true };
+});
+
+export const setRoomMusic = onCall(async (request) => {
+  const actorUid = requireUid(request);
+  const actor = await requireActiveUser(actorUid);
+  const roomId = String(request.data?.roomId ?? "").trim();
+  const songUrl = String(request.data?.songUrl ?? "").trim();
+  const songName = String(request.data?.songName ?? "").trim();
+  if (!roomId || roomId.length > 128 || songUrl.length > 2048 ||
+      (songUrl && !songUrl.startsWith("https://")) || songName.length > 160) {
+    throw new HttpsError("invalid-argument", "بيانات الأغنية غير صالحة.");
+  }
+  const roomRef = db.collection("rooms").doc(roomId);
+  await db.runTransaction(async (transaction) => {
+    const roomSnap = await transaction.get(roomRef);
+    if (!roomSnap.exists || roomSnap.data()?.status !== "open") {
+      throw new HttpsError("not-found", "الغرفة غير موجودة أو مغلقة.");
+    }
+    const room = roomSnap.data()!;
+    const isHost = String(room.hostUid ?? "") === actorUid;
+    const isGlobalAdmin = ["owner", "superAdmin"].includes(String(actor.role));
+    if (!isHost && !isGlobalAdmin) {
+      throw new HttpsError("permission-denied", "التحكم بأغاني الغرفة متاح للمضيف والإدارة العليا فقط.");
+    }
+    transaction.update(roomRef, {
+      sharedSongUrl: songUrl || FieldValue.delete(),
+      sharedSongName: songUrl ? songName : FieldValue.delete(),
+      sharedSongUpdatedAt: FieldValue.serverTimestamp(),
+      sharedSongBy: songUrl ? actorUid : FieldValue.delete()
+    });
+    const auditRef = db.collection("adminAuditLogs").doc();
+    transaction.create(auditRef, {
+      action: songUrl ? "room_shared_music_started" : "room_shared_music_stopped",
+      actorUid, roomId, songName: songUrl ? songName : null,
+      createdAt: FieldValue.serverTimestamp()
+    });
+  });
+  return { success: true, playing: !!songUrl, songName: songUrl ? songName : "" };
 });
 
 export const toggleFollowUser = onCall(async (request) => {
@@ -898,9 +1133,15 @@ export const setRoomSpeaker = onCall(async (request) => {
 
 
 const lavoraGiftCatalog = [
-  { id: "rose", name: "وردة", coins: 10 },
-  { id: "heart", name: "قلب", coins: 50 },
-  { id: "diamond", name: "ماسة", coins: 100 }
+  { id: "rose", name: "وردة", coins: 10, emoji: "🌹" },
+  { id: "heart", name: "قلب", coins: 50, emoji: "❤️" },
+  { id: "coffee", name: "قهوة", coins: 80, emoji: "☕" },
+  { id: "chocolate", name: "شوكولا", coins: 120, emoji: "🍫" },
+  { id: "teddy", name: "دبدوب", coins: 250, emoji: "🧸" },
+  { id: "crown", name: "تاج", coins: 500, emoji: "👑" },
+  { id: "diamond", name: "ماسة", coins: 1000, emoji: "💎" },
+  { id: "lucky_bag", name: "كيس حظ", coins: 300, emoji: "🎁" },
+  { id: "rocket", name: "صاروخ", coins: 2500, emoji: "🚀" }
 ];
 
 export const getGiftCatalog = onCall(async (request) => {
