@@ -63,6 +63,16 @@
       direction: rtl;
     }
     #lavora-install-note[hidden] { display: none; }
+    #lavora-startup-diagnostic {
+      position: fixed; inset: 12px; z-index: 200001; display: none;
+      padding: 22px; border: 1px solid #C9A64D; border-radius: 18px;
+      background: #211506; color: #F7E8BD; font: 15px/1.8 system-ui, sans-serif;
+      direction: rtl; text-align: right; overflow-wrap: anywhere;
+    }
+    #lavora-startup-diagnostic button {
+      margin-top: 14px; border: 0; border-radius: 10px; padding: 10px 18px;
+      background: #E7BD62; color: #211303; font-weight: 800;
+    }
   </style>
 </head>
 <body>
@@ -72,6 +82,7 @@
     </button>
   </div>
   <div id="lavora-install-note" role="status" hidden></div>
+  <div id="lavora-startup-diagnostic" role="alert" aria-live="assertive"></div>
 
   <script>
     (() => {
@@ -135,6 +146,45 @@
       });
     }
   </script>
-  <script src="flutter_bootstrap.js?v=20270102-1" async onerror="document.body.insertAdjacentHTML('beforeend','<div style=&quot;position:fixed;inset:12px;z-index:200000;background:#211506;color:#F7E8BD;padding:20px;border-radius:14px;font:16px/1.7 system-ui;text-align:center&quot;>تعذر تحميل ملفات تشغيل لافورا. أعد تحميل الصفحة بعد قليل.</div>')"></script>
+
+  <script>
+    (() => {
+      const panel = document.getElementById('lavora-startup-diagnostic');
+      let firstFrame = false;
+      let timer;
+      const show = (heading, detail) => {
+        if (firstFrame) return;
+        panel.replaceChildren();
+        const title = document.createElement('h2');
+        title.textContent = heading;
+        const message = document.createElement('p');
+        message.textContent = detail || 'لم يصل التطبيق إلى أول شاشة مرئية.';
+        const hint = document.createElement('p');
+        hint.textContent = 'أرسل صورة هذه الرسالة للدعم حتى نحدد سبب التوقف بدقة.';
+        const reload = document.createElement('button');
+        reload.type = 'button';
+        reload.textContent = 'إعادة تحميل لافورا';
+        reload.addEventListener('click', () => window.location.reload());
+        panel.append(title, message, hint, reload);
+        panel.style.display = 'block';
+      };
+      window.addEventListener('flutter-first-frame', () => {
+        firstFrame = true;
+        clearTimeout(timer);
+        panel.style.display = 'none';
+      }, { once: true });
+      window.addEventListener('error', (event) => {
+        show('تعذر تشغيل لافورا', event.message || 'حدث خطأ أثناء تحميل ملفات التطبيق.');
+      });
+      window.addEventListener('unhandledrejection', (event) => {
+        const reason = event.reason;
+        show('تعذر تشغيل لافورا', reason && reason.message ? reason.message : String(reason || 'خطأ غير معروف أثناء بدء التشغيل.'));
+      });
+      timer = window.setTimeout(() => {
+        show('لافورا لم تفتح بعد', 'انتهت مهلة بدء التشغيل. قد يكون هناك ملف لم يُحمّل أو خطأ في تشغيل Flutter.');
+      }, 18000);
+    })();
+  </script>
+  <script src="flutter_bootstrap.js?v=20270102-2" async onerror="document.body.insertAdjacentHTML('beforeend','<div style=&quot;position:fixed;inset:12px;z-index:200000;background:#211506;color:#F7E8BD;padding:20px;border-radius:14px;font:16px/1.7 system-ui;text-align:center&quot;>تعذر تحميل ملفات تشغيل لافورا. أعد تحميل الصفحة بعد قليل.</div>')"></script>
 </body>
 </html>
