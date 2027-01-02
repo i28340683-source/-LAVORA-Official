@@ -208,7 +208,7 @@ class _RegisterScreenState extends State<RegisterScreen>
       'role': 'user',
       'accountStatus': 'active',
       'createdAt': FieldValue.serverTimestamp(),
-      'inviteCode': 'LAV-${refreshedUser.uid.toUpperCase()}',
+      'inviteCode': 'LAV-${refreshedUser.uid}',
       'invitedCount': 0,
       'invitationRewards': 0,
       ...profile,
