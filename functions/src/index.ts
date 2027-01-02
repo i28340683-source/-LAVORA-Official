@@ -150,7 +150,7 @@ export const completeRegistration = onCall(async (request) => {
       role: "user",
       accountStatus: "active",
       createdAt: FieldValue.serverTimestamp(),
-      inviteCode: "LAV-" + uid.toUpperCase(),
+      inviteCode: "LAV-" + uid,
       invitedCount: 0,
       invitationRewards: 0,
       displayName, countryCode, birthDate, age,
