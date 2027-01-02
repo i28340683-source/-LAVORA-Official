@@ -32,7 +32,7 @@ service cloud.firestore {
         && request.resource.data.role == 'user'
         && request.resource.data.accountStatus == 'active'
         && request.resource.data.createdAt == request.time
-        && request.resource.data.inviteCode == 'LAV-' + uid.upper()
+        && request.resource.data.inviteCode == 'LAV-' + uid
         && request.resource.data.invitedCount == 0
         && request.resource.data.invitationRewards == 0
         && request.resource.data.displayName is string
